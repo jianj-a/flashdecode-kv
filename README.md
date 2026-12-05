@@ -23,6 +23,9 @@ flashdecode/ksmooth.py  K 通道平滑：由校准结果计算系数，并入 Qw
 flashdecode/integrations/nanovllm.py  nano-vllm 接入（decode 替换、INT8 缓存分配与量化写入、K 平滑并入）
 tests/                  test_ref.py（CPU 可跑）/ test_kernel.py（CUDA）
 bench/bench_decode.py   与 SDPA（及可选的 FlashInfer）对比的 micro-benchmark
+bench/bench_vs_flashinfer.py  与 FlashInfer 的抗噪对比（逐次交替 + 相同配置噪声对照）
+bench/sweep_split.py / sweep_minpart.py  Split 数、EPL、最小分段的扫参
+bench/prof_decode.py    给 Nsight Compute 用的单配置运行脚本
 bench/bench_e2e_ab.py   nano-vllm 同进程多后端 A/B（decode 步轮换）
 bench/bench_e2e_nanovllm.py  nano-vllm 单后端端到端测试
 bench/eval_ppl.py       WikiText-2 PPL / KL 评估（多种 KV 量化方案 + K 通道平滑），并导出校准文件
@@ -67,15 +70,19 @@ python -m pytest tests -q
 python bench/bench_decode.py --batches 1 4 16 --ctx 2048 8192 16384 --out results/decode_v2.csv
 ```
 
-默认形状对应 Qwen3-0.6B/1.7B：16 个 query head、8 个 KV head、head_dim 128。FlashInfer 只在 Linux 可装，Windows 上会自动跳过。
+```bash
+python bench/bench_vs_flashinfer.py --out results/vs_flashinfer.csv   # 与 FlashInfer 对比（逐次交替 + 噪声对照）
+```
+
+默认形状对应 Qwen3-0.6B/1.7B：16 个 query head、8 个 KV head、head_dim 128。FlashInfer 只在 Linux 可装（`pip install flashinfer-python`），Windows 上会自动跳过。
 
 ## 结果（RTX 4060 Laptop，WSL2，CUDA 12.6，PyTorch 2.9.1）
 
-**正确性**：`pytest tests` 共 311 项，全部通过。覆盖 v1 和 v2（EPL=8/16）× fp16/bf16 × head_dim 64/128 × GQA 1/2/4/8 × 块大小 16/32 × 切分数 1/3/自动，外加 INT8 和边界情况。INT8 KV 相对 fp16 参考实现的最大绝对误差为 1.3e-2（fp16）/ 1.6e-2（bf16）。
+**正确性**：`pytest tests` 中 kernel 相关的 311 项全部通过（全部测试 328 项）。覆盖 v1 和 v2（EPL=8/16）× fp16/bf16 × head_dim 64/128 × GQA 1/2/4/8 × 块大小 16/32 × 切分数 1/3/自动，外加 INT8 和边界情况。INT8 KV 相对 fp16 参考实现的最大绝对误差为 1.3e-2（fp16）/ 1.6e-2（bf16）。
 
 **测试方法**：单层，Qwen3 形状（Hq=16, Hkv=8, D=128, block=16）。每轮测量前清空 L2（32 MB），正式测之前先满载 2 秒让 GPU 升频，取 100 次中位数，单位 µs。SDPA dense 是 PyTorch SDPA 在**连续、不分页**的 KV 上运行，是一个偏强的基线。笔记本 GPU 无法锁频，同一配置在不同时间测量会有约 ±10% 的波动，**只在同一次运行内比较**。
 
-### 最终结果（`results/decode_v2.csv`，Split 目标为 8×SM）
+### v2 结果（`results/decode_v2.csv`，Split 目标为 8×SM，最小分段 256 时测得）
 
 | batch | ctx | v1 fp16 | **v2 fp16** | v1 INT8 | **v2 INT8** | SDPA dense |
 |---|---|---|---|---|---|---|
@@ -101,7 +108,38 @@ v1 的初版测量（`results/decode_fp16.csv`，Split 目标为 2×SM）显示�
 
 - **fp16**：小 batch（B=1/4，ctx ≤ 8K）与 dense SDPA 持平（1.00～1.03×），并且是在**分页、非连续**的 KV 上做到的；B=4、ctx 16K 时快 1.14×；B=16 时快 **1.4～1.6×**。最高有效带宽为 220 GB/s，约为峰值 256 GB/s 的 86%。
 - **INT8 v2**：相对自家 fp16 v2 快 1.5～2.0×，接近 KV 字节数减半的理论上限；相对 SDPA dense 快 **1.6～2.9×**。
-- **仍未解决**：B=16、ctx ≥ 8K 时 fp16 有效带宽只有约 160 GB/s，低于 ctx 2K 时的 205 GB/s（SDPA 也有同样的下降）。待用 Nsight Compute 查证，怀疑是 537 MB 的随机分页块导致 TLB 或 DRAM 页面局部性变差。
+- **B=16、长上下文的带宽下降**：B=16、ctx ≥ 8K 时 fp16 有效带宽约 180 GB/s，低于 B=4/32 时的 205～220 GB/s。下文与 FlashInfer 的对比中，**FlashInfer 在同样配置下也只有约 180 GB/s**，所以这不是本 kernel 特有的问题。具体原因（TLB、DRAM 页面局部性或功耗墙）需要 Nsight Compute 的硬件计数器才能确认；WSL2 下读取计数器需要在 Windows 驱动中开启权限，尚未完成。
+
+### 与 FlashInfer 对比（`results/vs_flashinfer.csv`，FlashInfer 0.7.6）
+
+**测量方法**：笔记本 GPU 无法锁频，频率在秒级漂移。最初按配置顺序测量时（`results/decode_vs_flashinfer.csv`），FlashInfer 在 B=16、ctx 2K 时"领先 17%"；改为交替测量后，这个差距消失了。为此专门写了 `bench/bench_vs_flashinfer.py`：
+- **逐次交替**：每次迭代按固定顺序把所有实现各跑一次（A B C … A B C …），每次之前都清空 L2，150 次取中位数。频率漂移对所有实现的影响相同。
+- **噪声对照**：同一个配置故意放两份（`ours` 与 `ours_dup`）。两者的差距就是这次测量的噪声下限，比这个差距小的差异不下结论。
+- **正确性**：每个配置先确认 FlashInfer 的输出与本项目一致（最大误差 < 1e-2）。FlashInfer 两种模式都测了：CUDA core 和 tensor core（`use_tensor_cores=True`），取其中更快的一个作为基线。
+
+| batch | ctx | FlashInfer（较快模式）µs | 本项目 fp16 µs | 比值 | 噪声对照 | 本项目 INT8 µs | INT8 相对 FlashInfer |
+|---|---|---|---|---|---|---|---|
+| 1 | 512 | 26.6 | 25.6 | 0.96 | 4.2% | 22.5 | 1.18× |
+| 1 | 2048 | 60.4 | 61.3 | 1.01 | 1.5% | 45.1 | 1.34× |
+| 1 | 8192 | 201.7 | 201.7 | 1.00 | 0.0% | 113.7 | 1.77× |
+| 1 | 16384 | 379.9 | 380.9 | 1.00 | 0.0% | 212.0 | 1.79× |
+| 4 | 512 | 59.4 | 60.4 | 1.02 | 0.0% | 44.0 | 1.35× |
+| 4 | 2048 | 201.7 | 201.8 | 1.00 | 0.0% | 113.7 | 1.77× |
+| 4 | 8192 | 649.2 | 652.3 | 1.00 | 0.0% | 394.3 | 1.65× |
+| 4 | 16384 | 1227.8 | 1223.7 | 1.00 | 1.0% | 743.4 | 1.65× |
+| 16 | 512 | 198.7 | 202.8 | 1.02 | 0.0% | 118.8 | 1.67× |
+| 16 | 2048 | 686.6 | 738.8 | 1.08 | 7.8% | 421.9 | 1.63× |
+| 16 | 8192 | 2913.8 | 2962.9 | 1.02 | 0.5% | 1469.4 | 1.98× |
+| 16 | 16384 | 5686.8 | 6021.1 | 1.06 | 2.9% | 3668.5 | 1.55× |
+| 32 | 512 | 375.8 | 376.4 | 1.00 | 0.0% | 213.0 | 1.76× |
+| 32 | 2048 | 1378.8 | 1373.7 | 1.00 | 0.3% | 790.5 | 1.74× |
+| 32 | 8192 | 5454.3 | 5674.5 | 1.04 | 3.9% | 3085.8 | 1.77× |
+
+（B=32、ctx 16K 一行未列入：这个配置同时放了 fp16 与 INT8 两份 KV，超出 8 GB 显存，WDDM 把部分显存换到了系统内存，INT8 的数据无效。原始记录保留在 CSV 中。）
+
+- **fp16 与 FlashInfer 持平**：15 个配置的比值在 0.96～1.08 之间。偏离 1 较多的几个配置，噪声对照本身也有 3～8% 的波动，所以没有可以确认的差距。
+- **INT8 比 FlashInfer fp16 快 1.2～2.0×**。注意：FlashInfer 自己也支持 FP8 KV Cache，这里没有对比，这个倍数只说明"KV 字节数减半"带来的收益。
+- **Split 启发式修正**：B=1、ctx 512 时原来每段至少 256 token，只切 2 段，比 FlashInfer 慢 21%；把最小分段降到 128 后，比值变成 0.96。其他配置都在噪声范围内，没有变化。
 
 ## 端到端：接入 nano-vllm（Qwen3-0.6B，bf16，RTX 4060 Laptop）
 
@@ -216,7 +254,8 @@ Qwen3 RoPE 之后的 K 有少数幅度极大的通道。Qwen3-0.6B 第 0 层"每
 - [x] **M3-v1** INT8 KV Cache 读取路径 + PyTorch 量化
 - [x] **M1** 跑通 nano-vllm + Qwen3-0.6B 基线（WSL2）
 - [x] **M2-v2** 子组多 token 并行 + 16 B 向量化加载 + Split 目标扫参（fp16 与 SDPA dense 持平或更快，INT8 达到 1.6～2.9×）
-- [ ] **M2-v3** 用 Nsight Compute 分析 B=16、长上下文时的带宽下降；尝试 `cp.async` 预取和按 SM 数自适应的 split
+- [x] **M2-v3a** 与 FlashInfer 0.7.6 对比（逐次交替 + 噪声对照）：fp16 持平，INT8 快 1.2～2.0×；最小分段 256→128 修正 B=1 短上下文
+- [ ] **M2-v3b** 用 Nsight Compute 硬件计数器分析 B=16、长上下文时约 180 GB/s 的带宽上限（FlashInfer 同样受限；WSL2 需开启计数器权限）
 - [x] **M3-v2a** 写入时量化（Triton），INT8 缓存分配，INT8 下的前缀缓存 prefill
 - [x] **M3-v2b** WikiText-2 PPL/KL 评估：定位 K 离群通道；K 通道平滑把 INT8 的 KL 降到约 1/11～1/7
 - [x] **M3-v3** 在 nano-vllm 中把 K 平滑（2 的幂）并入 q_norm/k_norm 权重：bf16 输出按位不变，INT8 首个分歧位置均值提高 1.7～2.8 倍

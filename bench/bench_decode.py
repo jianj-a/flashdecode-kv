@@ -65,7 +65,7 @@ def time_cuda(fn, warmup=10, iters=100):
     return statistics.median(times)  # ms
 
 
-def try_flashinfer(q, k, v, bt, seq_lens, block_size):
+def try_flashinfer(q, k, v, bt, seq_lens, block_size, use_tensor_cores=False):
     try:
         import flashinfer
     except ImportError:
@@ -78,7 +78,7 @@ def try_flashinfer(q, k, v, bt, seq_lens, block_size):
     last = torch.tensor([(L - 1) % block_size + 1 for L in seq_lens], dtype=torch.int32, device="cuda")
     ws = torch.empty(128 * 1024 * 1024, dtype=torch.uint8, device="cuda")
     try:
-        w = flashinfer.BatchDecodeWithPagedKVCacheWrapper(ws, "HND")  # HND == our [NB, Hkv, BS, D]
+        w = flashinfer.BatchDecodeWithPagedKVCacheWrapper(ws, "HND", use_tensor_cores=use_tensor_cores)  # == our layout
         w.plan(indptr, indices, last, Hq, Hkv, D, block_size, data_type=q.dtype)
         return lambda: w.run(q, (k, v))
     except Exception as ex:  # API differs between versions
@@ -121,9 +121,13 @@ def bench_one(B, L, Hq, Hkv, D, block_size, dtype, tune):
         cases["torch_sdpa_dense"] = (lambda: F.scaled_dot_product_attention(qd, kd, vd, enable_gqa=True), kv_bytes)
     except TypeError:  # torch < 2.5 has no enable_gqa
         pass
-    fi = try_flashinfer(q, k, v, bt, seq_lens, block_size)
-    if fi is not None:
-        cases["flashinfer"] = (fi, kv_bytes)
+    ref = ours(2, False, **tune)()
+    for name, tc in (("flashinfer", False), ("flashinfer_tc", True)):
+        fi = try_flashinfer(q, k, v, bt, seq_lens, block_size, use_tensor_cores=tc)
+        if fi is not None:
+            err = (fi().float() - ref.float()).abs().max().item()
+            assert err < 1e-2, f"{name} disagrees with ours: max abs err {err}"
+            cases[name] = (fi, kv_bytes)
 
     rows = []
     for name, (fn, nbytes) in cases.items():
@@ -146,7 +150,7 @@ def main():
     ap.add_argument("--dtype", choices=["fp16", "bf16"], default="fp16")
     ap.add_argument("--max-gb", type=float, default=2.5, help="skip configs whose KV exceeds this")
     ap.add_argument("--ctas-per-sm", type=int, default=8, help="v2 split heuristic target")
-    ap.add_argument("--min-partition", type=int, default=256, help="v2 split heuristic min tokens per split")
+    ap.add_argument("--min-partition", type=int, default=128, help="v2 split heuristic min tokens per split")
     ap.add_argument("--out", default=None)
     args = ap.parse_args()
     dtype = torch.float16 if args.dtype == "fp16" else torch.bfloat16

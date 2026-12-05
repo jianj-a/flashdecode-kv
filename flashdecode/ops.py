@@ -17,7 +17,7 @@ def _sm_count(device_index: int) -> int:
     return torch.cuda.get_device_properties(device_index).multi_processor_count
 
 
-def choose_split(batch, num_kv_heads, max_seq_len, block_size, device, ctas_per_sm=8, min_partition=256):
+def choose_split(batch, num_kv_heads, max_seq_len, block_size, device, ctas_per_sm=8, min_partition=128):
     """Pick (num_splits, partition_size) so the grid fills the GPU.
 
     One CTA handles one (sequence, kv_head, split). With few sequences the
@@ -52,7 +52,7 @@ def paged_decode_attention(
     version=2,
     elems_per_lane=None,
     ctas_per_sm=8,
-    min_partition=256,
+    min_partition=128,
 ):
     """Decode attention over a paged KV cache. See ref.py for layouts.
 
