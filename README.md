@@ -26,6 +26,7 @@ bench/bench_decode.py   与 SDPA（及可选的 FlashInfer）对比的 micro-ben
 bench/bench_vs_flashinfer.py  与 FlashInfer 的抗噪对比（逐次交替 + 相同配置噪声对照）
 bench/sweep_split.py / sweep_minpart.py  Split 数、EPL、最小分段的扫参
 bench/prof_decode.py    给 Nsight Compute 用的单配置运行脚本
+bench/ncu_ab.sh         锁频下的 A/B：10 次迭代中位数、全部 decode kernel 总时间
 bench/bench_e2e_ab.py   nano-vllm 同进程多后端 A/B（decode 步轮换）
 bench/bench_e2e_nanovllm.py  nano-vllm 单后端端到端测试
 bench/eval_ppl.py       WikiText-2 PPL / KL 评估（多种 KV 量化方案 + K 通道平滑），并导出校准文件
@@ -108,7 +109,7 @@ v1 的初版测量（`results/decode_fp16.csv`，Split 目标为 2×SM）显示�
 
 - **fp16**：小 batch（B=1/4，ctx ≤ 8K）与 dense SDPA 持平（1.00～1.03×），并且是在**分页、非连续**的 KV 上做到的；B=4、ctx 16K 时快 1.14×；B=16 时快 **1.4～1.6×**。最高有效带宽为 220 GB/s，约为峰值 256 GB/s 的 86%。
 - **INT8 v2**：相对自家 fp16 v2 快 1.5～2.0×，接近 KV 字节数减半的理论上限；相对 SDPA dense 快 **1.6～2.9×**。
-- **B=16、长上下文的带宽下降**：B=16、ctx ≥ 8K 时 fp16 有效带宽约 180 GB/s，低于 B=4/32 时的 205～220 GB/s。下文与 FlashInfer 的对比中，**FlashInfer 在同样配置下也只有约 180 GB/s**，所以这不是本 kernel 特有的问题。具体原因（TLB、DRAM 页面局部性或功耗墙）需要 Nsight Compute 的硬件计数器才能确认；WSL2 下读取计数器需要在 Windows 驱动中开启权限，尚未完成。
+- **B=16、长上下文的带宽下降**：B=16、ctx ≥ 8K 时 fp16 有效带宽约 180 GB/s，低于 B=4/32 时的 205～220 GB/s。下文与 FlashInfer 的对比中，**FlashInfer 在同样配置下也只有约 180 GB/s**；在 Nsight Compute 锁定基础频率的测量中，两者都达到 DRAM 峰值的 97%（见“Nsight Compute 分析”）。所以这不是 kernel 的问题，而是长时间连续测量时笔记本的频率/功耗行为。
 
 ### 与 FlashInfer 对比（`results/vs_flashinfer.csv`，FlashInfer 0.7.6）
 
@@ -140,6 +141,27 @@ v1 的初版测量（`results/decode_fp16.csv`，Split 目标为 2×SM）显示�
 - **fp16 与 FlashInfer 持平**：15 个配置的比值在 0.96～1.08 之间。偏离 1 较多的几个配置，噪声对照本身也有 3～8% 的波动，所以没有可以确认的差距。
 - **INT8 比 FlashInfer fp16 快 1.2～2.0×**。注意：FlashInfer 自己也支持 FP8 KV Cache，这里没有对比，这个倍数只说明"KV 字节数减半"带来的收益。
 - **Split 启发式修正**：B=1、ctx 512 时原来每段至少 256 token，只切 2 段，比 FlashInfer 慢 21%；把最小分段降到 128 后，比值变成 0.96。其他配置都在噪声范围内，没有变化。
+
+### Nsight Compute 分析（锁定基础频率）
+
+WSL2 下需要先在 NVIDIA 控制面板中“允许所有用户访问 GPU 性能计数器”。`bench/prof_decode.py` 单独运行一个配置，`bench/ncu_ab.sh` 在 Nsight Compute 默认的锁频（SM 1.54 GHz、显存 8 GHz）下取 10 次迭代的中位数，统计所有 decode kernel（本项目为 split + combine 两个 kernel）的总时间。
+
+**即使锁了频，单次测量仍有离群值**：同一配置相邻两次可以差 2 倍（Windows 驱动、桌面显示也在使用显存带宽），所以必须取中位数。第一次扫参时每个配置只采样一次，得出“split 从 2 增加到 3～6 可以快 10%”，用中位数复测后发现是噪声。
+
+| 配置 | FlashInfer µs | 本项目 µs | 比值 | 本项目 DRAM 利用率 | 寄存器 / 理论 occupancy | waves |
+|---|---|---|---|---|---|---|
+| B=16, ctx 2K | 542.8 | 550.3 | 1.01 | 96.2% | 115 / 33% | 2.67 |
+| B=32, ctx 2K | 1132.0 | 1126.1 | 0.99 | 97.1% | 115 / 33% | 2.67 |
+| B=16, ctx 8K | 2218.3 | 2213.4 | 1.00 | 97.2% | 115 / 33% | 2.67 |
+| B=4, ctx 16K | — | — | — | 97.0% | 115 / 33% | 2.00 |
+
+（DRAM 利用率与 B=4 一行来自单次采样的完整指标测量，计时列为 10 次中位数。FlashInfer 每线程 56 个寄存器，理论 occupancy 44%～66%，DRAM 利用率同样是 97%。）
+
+**结论**
+- **已到硬件上限**：大配置下 DRAM 利用率 96～97%，有效读带宽约 245 GB/s（峰值 256 GB/s）。kernel 本身已经没有优化空间。
+- **occupancy 低不是问题**：寄存器把 occupancy 限制在 33%（每 SM 4 个 CTA、16 个 warp），warp 有约 78% 的时间在等访存（long scoreboard stall），这正是访存瓶颈 kernel 应有的样子。按 Little 定律，填满 DRAM 需要的在途字节数约为 带宽 × 延迟 ≈ 256 GB/s × 600 ns ≈ 150 KB；而 24 个 SM × 16 个 warp × 32 lane × 每 lane 64 B（K、V 各两条 16 B 加载）≈ 790 KB，远超所需。所以 FlashInfer 的 occupancy 是本项目的 1.3～2 倍，速度却一样。
+- **wave 量化存在，但默认 split 已经避开**：强制不切分时，B=16、ctx 2K 只有 128 个 CTA（1.33 波，第二波只用到三分之一的 GPU），慢 15%（635 µs）；默认的 2 段切分（2.67 波）与 FlashInfer 持平。把 split 数凑成整数波（如 3 段、4.00 波）没有带来可测的收益。
+- **小 batch**：B=1、ctx 512/2K 时，本项目 17.6/45.0 µs，FlashInfer 18.2/46.7 µs（单次采样），同样持平。
 
 ## 端到端：接入 nano-vllm（Qwen3-0.6B，bf16，RTX 4060 Laptop）
 
@@ -255,7 +277,7 @@ Qwen3 RoPE 之后的 K 有少数幅度极大的通道。Qwen3-0.6B 第 0 层"每
 - [x] **M1** 跑通 nano-vllm + Qwen3-0.6B 基线（WSL2）
 - [x] **M2-v2** 子组多 token 并行 + 16 B 向量化加载 + Split 目标扫参（fp16 与 SDPA dense 持平或更快，INT8 达到 1.6～2.9×）
 - [x] **M2-v3a** 与 FlashInfer 0.7.6 对比（逐次交替 + 噪声对照）：fp16 持平，INT8 快 1.2～2.0×；最小分段 256→128 修正 B=1 短上下文
-- [ ] **M2-v3b** 用 Nsight Compute 硬件计数器分析 B=16、长上下文时约 180 GB/s 的带宽上限（FlashInfer 同样受限；WSL2 需开启计数器权限）
+- [x] **M2-v3b** Nsight Compute 锁频分析：DRAM 利用率 96～97%，与 FlashInfer 持平；33% occupancy 已足够（Little 定律）；"180 GB/s"来自长时间测量时的频率行为，不是 kernel 问题
 - [x] **M3-v2a** 写入时量化（Triton），INT8 缓存分配，INT8 下的前缀缓存 prefill
 - [x] **M3-v2b** WikiText-2 PPL/KL 评估：定位 K 离群通道；K 通道平滑把 INT8 的 KL 降到约 1/11～1/7
 - [x] **M3-v3** 在 nano-vllm 中把 K 平滑（2 的幂）并入 q_norm/k_norm 权重：bf16 输出按位不变，INT8 首个分歧位置均值提高 1.7～2.8 倍
