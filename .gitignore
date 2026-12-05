@@ -1,0 +1,9 @@
+build/
+dist/
+*.egg-info/
+__pycache__/
+*.pyd
+*.so
+.pytest_cache/
+.venv/
+build.log

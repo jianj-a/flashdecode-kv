@@ -1,0 +1,224 @@
+# FlashDecode-KV
+
+面向 LLM 解码阶段的 **Split-KV 分页 Attention CUDA 算子**，支持 GQA 与 **INT8 KV Cache**，已接入 nano-vllm，在真实 Qwen3 模型上做了端到端吞吐与质量验证。
+
+> 状态：v1/v2 kernel、INT8 KV Cache、328 项测试已完成；已接入 nano-vllm，在 Qwen3-0.6B 上做了端到端吞吐测试；在 Qwen3-0.6B/1.7B 上评估了 INT8 的质量，并把 K 通道平滑以零开销并入 nano-vllm 的权重（见“质量评估”）。
+
+## 为什么做这个
+
+解码阶段每步只有 1 个 query token，Attention 的计算量很小，瓶颈是**从显存读 KV Cache**（memory-bound）。因此优化目标是：
+
+1. **少读字节**：GQA 下同一个 KV head 只读一次；INT8 KV 让读取量减半。
+2. **把带宽吃满**：batch 小、上下文长时，`B × Hkv` 个 CTA 填不满 GPU，需要沿序列维度切分（Split-KV / Flash-Decoding）。
+
+## 目录
+
+```
+csrc/paged_decode.cu    Split-KV kernel + 合并 kernel + host 分发
+csrc/bindings.cpp       PyTorch 扩展绑定
+flashdecode/ref.py      PyTorch 参考实现（正确性基准）
+flashdecode/quant.py    INT8 对称量化（每 token 每 head 一个 scale）
+flashdecode/ops.py      Python 接口 + split 启发式
+flashdecode/ksmooth.py  K 通道平滑：由校准结果计算系数，并入 Qwen3 的 q_norm/k_norm
+flashdecode/integrations/nanovllm.py  nano-vllm 接入（decode 替换、INT8 缓存分配与量化写入、K 平滑并入）
+tests/                  test_ref.py（CPU 可跑）/ test_kernel.py（CUDA）
+bench/bench_decode.py   与 SDPA（及可选的 FlashInfer）对比的 micro-benchmark
+bench/bench_e2e_ab.py   nano-vllm 同进程多后端 A/B（decode 步轮换）
+bench/bench_e2e_nanovllm.py  nano-vllm 单后端端到端测试
+bench/eval_ppl.py       WikiText-2 PPL / KL 评估（多种 KV 量化方案 + K 通道平滑），并导出校准文件
+bench/e2e_quality_nanovllm.py  nano-vllm 内的端到端质量：贪心续写与 bf16 flash-attn 的一致性
+calib/                  Qwen3-0.6B/1.7B 的 K 平滑校准文件（WikiText-2 train）
+```
+
+## 设计取舍（面试要能讲清楚的部分）
+
+| 点 | 做法 | 原因 / 代价 |
+|---|---|---|
+| KV 布局 | `[num_blocks, Hkv, block_size, D]`（与 FlashInfer `HND` 相同） | 一个 (block, head) 的 KV 连续存放，warp 读取合并访存 |
+| 线程映射 v1 | 1 个 CTA = (序列, KV head, split)，4 个 warp 轮流处理 token，每个 lane 负责 D/32 维 | 实现简单；代价是每个 token 要做 GROUP 次整 warp 归约（5 次 shuffle），每个 lane 每次只读 8 B（INT8 只有 4 B） |
+| 线程映射 v2 | 每个 token 交给 TPT = D/EPL 个 lane 组成的子组，一个 warp 每步处理 32/TPT 个 token；每次读 16 B；结束时用蝶形 shuffle 合并各子组的 softmax 状态 | 归约只需 log2(TPT) 次 shuffle，且由多个 token 分摊；在途字节数更多。代价是寄存器占用更高（q 和 acc 共 2·GROUP·EPL 个 float），所以 GROUP>2 时 EPL 取 8 |
+| GQA | 一个 CTA 同时算共享该 KV head 的全部 GROUP 个 query head | K/V 只从显存读一次，读取量降为 1/GROUP |
+| Softmax | online softmax，q 预乘 `scale·log2(e)`，用 `exp2f` | 单趟扫描，不存中间分数 |
+| Split-KV | 每个 split 输出 `(o, lse)`，第二个 kernel 按 lse 加权合并；目标是让 CTA 数达到 SM 数的 8 倍，且每段不少于 256 个 token | 填满 SM，同时提高在途访存量；代价是一次额外 launch 和 partial 写回。目标值 8 是扫参得到的（见下文） |
+| 不同步 | `max_seq_len` 由调用方传入，算子内部不做 `.item()` | 能被 CUDA Graph 捕获 |
+| INT8 KV | 对称量化，每 (token, head) 一个 fp32 scale，加载后在寄存器里反量化 | 显存读取约减半；精度损失用测试量化 |
+
+## 构建
+
+推荐在 WSL2（Ubuntu）里构建：
+
+```bash
+python3 -m venv .venv && source .venv/bin/activate
+pip install torch --index-url https://download.pytorch.org/whl/cu126   # 国内可用阿里云镜像
+pip install pytest numpy ninja setuptools wheel
+export CUDA_HOME=/usr/local/cuda PATH=/usr/local/cuda/bin:$PATH      # nvcc 版本需与 torch.version.cuda 一致
+pip install -e . --no-build-isolation
+```
+
+Windows 原生构建需要 CUDA Toolkit 12.x 和 VS 2022 Build Tools，并在 "x64 Native Tools Command Prompt" 中执行。默认编译 `sm_89`（RTX 40 系），其他显卡请设置 `TORCH_CUDA_ARCH_LIST`。
+
+## 测试与 Benchmark
+
+```powershell
+python -m pytest tests -q
+```
+
+```powershell
+python bench/bench_decode.py --batches 1 4 16 --ctx 2048 8192 16384 --out results/decode_v2.csv
+```
+
+默认形状对应 Qwen3-0.6B/1.7B：16 个 query head、8 个 KV head、head_dim 128。FlashInfer 只在 Linux 可装，Windows 上会自动跳过。
+
+## 结果（RTX 4060 Laptop，WSL2，CUDA 12.6，PyTorch 2.9.1）
+
+**正确性**：`pytest tests` 共 311 项，全部通过。覆盖 v1 和 v2（EPL=8/16）× fp16/bf16 × head_dim 64/128 × GQA 1/2/4/8 × 块大小 16/32 × 切分数 1/3/自动，外加 INT8 和边界情况。INT8 KV 相对 fp16 参考实现的最大绝对误差为 1.3e-2（fp16）/ 1.6e-2（bf16）。
+
+**测试方法**：单层，Qwen3 形状（Hq=16, Hkv=8, D=128, block=16）。每轮测量前清空 L2（32 MB），正式测之前先满载 2 秒让 GPU 升频，取 100 次中位数，单位 µs。SDPA dense 是 PyTorch SDPA 在**连续、不分页**的 KV 上运行，是一个偏强的基线。笔记本 GPU 无法锁频，同一配置在不同时间测量会有约 ±10% 的波动，**只在同一次运行内比较**。
+
+### 最终结果（`results/decode_v2.csv`，Split 目标为 8×SM）
+
+| batch | ctx | v1 fp16 | **v2 fp16** | v1 INT8 | **v2 INT8** | SDPA dense |
+|---|---|---|---|---|---|---|
+| 1 | 2048 | 81.9 | 59.4 | 59.4 | **38.9** | 61.4 |
+| 1 | 8192 | 201.3 | 200.7 | 120.8 | **112.6** | 203.8 |
+| 1 | 16384 | 380.9 | 380.9 | 230.4 | **209.9** | 388.1 |
+| 4 | 8192 | 667.6 | 664.1 | 439.3 | **393.2** | 674.8 |
+| 4 | 16384 | 1228.3 | 1218.1 | 880.1 | **710.7** | 1386.0 |
+| 16 | 2048 | 791.6 | 654.3 | 521.2 | **401.4** | 1061.9 |
+| 16 | 8192 | 3910.7 | 3326.5 | 2881.0 | **1637.9** | 4767.7 |
+| 16 | 16384 | 7827.5 | 6711.3 | 4954.6 | **3669.5** | 9695.2 |
+
+### 优化过程与归因（v1 → v2）
+
+v1 的初版测量（`results/decode_fp16.csv`，Split 目标为 2×SM）显示：小 batch 比 SDPA 慢 16～30%，INT8 只快 1.06～1.6×。v2 的改动分成两部分，分别测量：
+
+1. **Split 目标从 2×SM 调到 8×SM**（对 v1 和 v2 都生效）。在 batch 1/4、ctx 8K/16K 上扫描了 2/4/8/16 和 min_partition 128/256。fp16 小 batch 的差距**几乎全部来自这一项**：v1 在 B=1、ctx 8K 时从 261 µs 降到 201 µs，与 SDPA dense 持平。说明 v1 小 batch 的瓶颈是**在途访存量不够**——CTA 太少，而不是 kernel 内部的计算。
+2. **v2 kernel（子组多 token 并行 + 16 B 加载）**：在 grid 已经填满的场景下起作用。
+   - INT8：B=16、ctx 8K 时从 2881 µs 降到 1638 µs（**1.76×**），有效带宽从 96 GB/s 升到 169 GB/s。v1 的 INT8 每个 lane 只读 4 B，同时每个 token 还要做 5 次 shuffle，瓶颈在指令和延迟。
+   - fp16：B=16 时快 1.17～1.21×；B=1/4 时与 v1 持平（已经受带宽限制）。
+
+### 结论
+
+- **fp16**：小 batch（B=1/4，ctx ≤ 8K）与 dense SDPA 持平（1.00～1.03×），并且是在**分页、非连续**的 KV 上做到的；B=4、ctx 16K 时快 1.14×；B=16 时快 **1.4～1.6×**。最高有效带宽为 220 GB/s，约为峰值 256 GB/s 的 86%。
+- **INT8 v2**：相对自家 fp16 v2 快 1.5～2.0×，接近 KV 字节数减半的理论上限；相对 SDPA dense 快 **1.6～2.9×**。
+- **仍未解决**：B=16、ctx ≥ 8K 时 fp16 有效带宽只有约 160 GB/s，低于 ctx 2K 时的 205 GB/s（SDPA 也有同样的下降）。待用 Nsight Compute 查证，怀疑是 537 MB 的随机分页块导致 TLB 或 DRAM 页面局部性变差。
+
+## 端到端：接入 nano-vllm（Qwen3-0.6B，bf16，RTX 4060 Laptop）
+
+### 接入方式
+
+`flashdecode/integrations/nanovllm.py` 用 monkey-patch 替换 nano-vllm 的 decode attention，prefill 仍使用 flash-attn：
+
+- **零拷贝读取 nano-vllm 的 KV 布局**：nano-vllm 的布局是 `[块, 块内位置, KV head, D]`（NHD）。kernel 改为按 stride 寻址，通过 permute 视图直接读取，不复制数据。
+- **能被 CUDA Graph 捕获**：`max_seq_len` 固定取 `max_model_len`，捕获时选定的切分配置对之后所有 replay 都有效。
+- **INT8 模式**（`kv_dtype="int8"`）：
+  - 缓存按 int8 加 fp32 scale 分配，按 nano-vllm 原有的显存预算规则计算块数。
+  - 写入 KV 时用一个 Triton kernel 量化，CUDA Graph 填充用的 slot -1 会被跳过。
+  - 抢占后重新 prefill 会命中前缀缓存，此时只把用到的块还原成 bf16，再交给 flash-attn。
+
+**数值验证**：在真实配置下（bf16、NHD 布局、块大小 256、Qwen3 的 GQA），两边与 fp32 标准答案的最大误差几乎相同：本 kernel 3.56e-3，flash-attn 3.58e-3。贪心生成会在若干 token 后分叉，这是 bf16 累加顺序不同导致近似并列的 argmax 翻转，属于正常现象。
+
+### 测试方法：同进程 A/B
+
+笔记本 GPU 的频率会在几分钟内变化一倍以上。实测同一配置分两个进程先后运行，flash-attn 的 decode 吞吐从 1198 降到 521 tok/s，代码没有任何变化。所以分进程对比不可信。
+
+`bench_e2e_ab.py` 在同一个进程里为每个后端各捕获一套 CUDA Graph，decode 步轮流使用。为了 INT8 能参与，同时维护 bf16 和 INT8 两份缓存，每一步两份都写入。只统计"同一轮里 batch 大小相同"的相邻步，按配对比值取中位数。负载与 nano-vllm 自带的 bench 相同：256 条请求，输入和输出长度都在 100～1024 token 之间随机。
+
+| decode 后端 | 相对 flash-attn 的单步加速（中位数） | p10 ～ p90 | 配对轮数 |
+|---|---|---|---|
+| flash-attn（基线） | 1.00× | — | — |
+| FlashDecode-KV bf16 | **1.019×** | 0.995 ～ 1.047 | 2065 |
+| FlashDecode-KV INT8 | **1.315×** | 1.165 ～ 1.361 | 2065 |
+
+（`results/e2e_ab3.json`。两后端版本单独测得 1.021×，见 `results/e2e_ab.json`，结果一致。）
+
+### INT8 的容量收益（分进程，`results/e2e_int8_only.json` 与 `results/e2e_flash_attn_cap.json`）
+
+| | flash-attn + bf16 缓存 | FlashDecode-KV + INT8 缓存 |
+|---|---|---|
+| KV 缓存容量 | 37,888 token | **73,728 token（1.95×）** |
+| 平均 decode batch | 约 31 | 约 53 |
+| decode 吞吐 | 1290 tok/s | **2158 tok/s（1.67×）** |
+| 端到端输出吞吐 | 1133 tok/s | **1713 tok/s（1.51×）** |
+
+注意：这一组是分两个进程测的，会受降频影响。但两次运行中 flash-attn 的 1290 tok/s 与同进程 A/B 测到的数值（1105～1297）相符，没有明显降频的迹象。1.67× 由两部分组成：单步读取的字节减半（约 1.3×，见上方 A/B），以及容量翻倍后 batch 变大、抢占变少。
+
+### 结论与局限
+
+- bf16 decode 与 flash-attn 基本持平，略快约 2%。这个负载下 attention 已经受显存带宽限制，两个 kernel 都接近上限，bf16 很难再有大幅提升。
+- 真正的收益来自 **INT8 KV Cache**：单步快 1.3×，容量翻倍，端到端快 1.5×。
+- **还没做**：
+  - 前缀缓存密集的负载。INT8 下命中前缀缓存时要先还原成 bf16，有额外开销。
+  - 更大的模型。
+
+## 质量评估：INT8 KV 对 PPL 的影响（WikiText-2 test，`bench/eval_ppl.py`）
+
+### 方法
+
+- **数据与指标**：WikiText-2 test 全集共 299,078 token，切成 146 段，每段 2048 token，teacher-forcing。指标有三个：PPL、相对 bf16 的逐 token KL、top-1 一致率。KL 和 top-1 比 PPL 更敏感。
+- **模拟量化**：每层 RoPE 之后的 K 和 V 先量化、再还原，然后算 attention（统一用 fp32）。所有 token 都量化，比真实部署更悲观——部署时 prefill 阶段读的是未量化的 K/V。
+- **与 kernel 等价**：`test_eval_fake_quant_matches_kernel_int8` 验证了模拟量化与 kernel 读真实 INT8 缓存的输出一致，所以这里的结果代表 kernel 的实际行为。
+
+### 发现：误差几乎全部来自 K 的离群通道
+
+Qwen3 RoPE 之后的 K 有少数幅度极大的通道。Qwen3-0.6B 第 0 层"每 token 最大值 / 中位数"达到 219，V 只有约 5。每个 token 只用一个 scale 时，量化步长被这几个离群通道撑大，**大部分 K 元素会被量化成 0**。下表中"只量化 K"和"只量化 V"两行证实了这一点：只量化 V 几乎没有损失，误差都来自 K。
+
+### K 通道平滑（零运行时开销）
+
+- **做法**：在 WikiText-2 **train** 的 16 段上校准，为每层每个通道算一个系数 s，取所有 token 和 head 上 RoPE 通道对范数 `sqrt(k_i² + k_{i+D/2}²)` 的最大值。缓存里存 `k/s`，查询用 `q·s`，点积 q·k 不变。
+- **为什么零开销**：s 在 RoPE 的同一对通道上相等、所有 head 共享，所以与 RoPE 可交换，可以直接并入 Qwen3 的 `k_norm` / `q_norm` 权重，kernel 不用改。
+- **实际部署时取 2 的幂**：系数取整到 2 的幂后，`q_norm.weight *= s`、`k_norm.weight /= s` 在 bf16 下是精确的，RMSNorm、RoPE 的每一步中间结果也都只差一个精确的 2 的幂倍，所以 **bf16 前向计算按位不变**，只有 INT8 的舍入发生变化。`test_ksmooth_pow2_fold_is_exact` 用 nano-vllm 自己的 RMSNorm 和 RoPE 验证了这一点；取 2 的幂带来的质量损失很小（见下表 "K 平滑（2 的幂）" 一行）。
+- **用法**：`python bench/eval_ppl.py --save-calib calib/qwen3_0.6B.pt` 导出校准文件，`patch(..., kv_dtype="int8", k_smooth="calib/qwen3_0.6B.pt")` 在加载权重后、CUDA Graph 捕获前完成并入。
+
+| 方案 | Qwen3-0.6B ΔPPL | KL | top-1 | Qwen3-1.7B ΔPPL | KL | top-1 |
+|---|---|---|---|---|---|---|
+| bf16（基线 PPL） | 20.966 | — | — | 16.716 | — | — |
+| INT8 每 token 每 head（当前 kernel） | +1.79% | 0.0412 | 90.9% | +0.19% | 0.0238 | 94.2% |
+| └ 只量化 K | +1.82% | 0.0411 | 90.9% | +0.16% | 0.0237 | 94.2% |
+| └ 只量化 V | +0.00% | 0.0013 | 98.1% | +0.02% | 0.0012 | 98.5% |
+| INT8 整张量一个 scale | +70.0% | 0.679 | 65.8% | — | — | — |
+| **INT8 + K 平滑** | **+0.22%** | **0.0038** | **96.8%** | −0.55%* | **0.0033** | **97.7%** |
+| **INT8 + K 平滑（2 的幂，nano-vllm 实际使用）** | **+0.33%** | **0.0047** | **96.5%** | −0.10%* | **0.0038** | **97.5%** |
+| INT4 每 token 每 head | 崩溃（PPL 5.3 万） | 8.14 | 3.4% | — | — | — |
+| INT4 每 32 维一组 | +779% | 2.49 | 35.3% | +233% | 1.73 | 47.8% |
+| INT4 每 32 维一组 + K 平滑 | +13.9% | 0.190 | 79.3% | +8.9% | 0.156 | 84.6% |
+
+\* PPL 略低于基线不代表质量更好。以更敏感的 KL（0.0033）和 top-1（97.7%）为准，这一点 PPL 差异属于噪声。
+
+原始数据见 `results/ppl_qwen3_0.6b.json`、`results/ppl_qwen3_1.7b.json`，2 的幂一行见 `results/ppl_p2_qwen3_*.json`。
+
+### 端到端验证：nano-vllm 内的贪心续写（`bench/e2e_quality_nanovllm.py`）
+
+从 WikiText-2 test 均匀取 128 段、每段 512 token 作为 prompt，贪心（argmax）续写 256 token，与 bf16 flash-attn decode 的输出逐 token 比较。同一进程、同一批 prompt，三个 decode 后端轮流跑，每轮之间清空前缀缓存。
+
+| Decode 后端（相对 bf16 flash-attn） | 0.6B 完全一致 | 0.6B 首个分歧位置（均值/中位数） | 1.7B 完全一致 | 1.7B 首个分歧位置（均值/中位数） |
+|---|---|---|---|---|
+| 本项目 bf16 kernel（浮点舍入噪声下限） | 30.5% | 101.9 / 37.5 | 29.7% | 107.9 / 47.0 |
+| INT8 | 9.4% | 38.8 / 16.0 | 1.6% | 27.3 / 16.0 |
+| **INT8 + K 平滑（并入权重）** | **17.2%** | **66.2 / 25.0** | **18.0%** | **77.2 / 33.5** |
+
+- **bf16 输出不变**：并入权重前后，flash-attn 和本项目 bf16 kernel 在全部 128 × 256 个 token 上的输出完全相同，端到端证实了并入是精确的。
+- **INT8 更接近 bf16**：K 平滑后，首个分歧位置的均值提高到 1.7～2.8 倍。
+- **如何解读**：贪心续写只要有一个 token 不同就会一路分叉，所以这个指标很严格。即使两个 bf16 实现之间，也只有约 30% 的续写完全一致，这是浮点累加顺序带来的噪声下限。按首个分歧位置均值算，K 平滑把 INT8 与这个下限的差距缩小了 43%（0.6B）和 62%（1.7B）。
+- **运行时开销为零**：只改了两组权重的数值，计算图和 kernel 都没变，所以吞吐不受影响，前面的端到端吞吐数据仍然适用。
+
+原始数据见 `results/e2e_quality_qwen3_*.json`。
+
+### 结论
+
+- 当前的 INT8 方案在 PPL 上只增加 0.2%～1.8%，但 KL 和 top-1 表明它确实改变了约 6%～9% 的 top-1 预测。小模型更敏感。
+- **K 通道平滑把 INT8 的 KL 降到约 1/11～1/7**，top-1 一致率达到 97%～98%，而且部署时不增加任何计算。已在 nano-vllm 中并入权重，bf16 输出按位不变，INT8 的贪心续写明显更接近 bf16。
+- INT4 即使加了分组和平滑，PPL 仍然增加 9%～14%，在这两个模型上还不可用。需要 KIVI 那样对 K 按通道、跨 token 分组量化，或者保留离群通道。
+
+## 路线图
+
+- [x] **M2-v1** Split-KV 分页 decode kernel（fp16/bf16，GQA 1/2/4/8，D 64/128）
+- [x] **M3-v1** INT8 KV Cache 读取路径 + PyTorch 量化
+- [x] **M1** 跑通 nano-vllm + Qwen3-0.6B 基线（WSL2）
+- [x] **M2-v2** 子组多 token 并行 + 16 B 向量化加载 + Split 目标扫参（fp16 与 SDPA dense 持平或更快，INT8 达到 1.6～2.9×）
+- [ ] **M2-v3** 用 Nsight Compute 分析 B=16、长上下文时的带宽下降；尝试 `cp.async` 预取和按 SM 数自适应的 split
+- [x] **M3-v2a** 写入时量化（Triton），INT8 缓存分配，INT8 下的前缀缓存 prefill
+- [x] **M3-v2b** WikiText-2 PPL/KL 评估：定位 K 离群通道；K 通道平滑把 INT8 的 KL 降到约 1/11～1/7
+- [x] **M3-v3** 在 nano-vllm 中把 K 平滑（2 的幂）并入 q_norm/k_norm 权重：bf16 输出按位不变，INT8 首个分歧位置均值提高 1.7～2.8 倍
+- [x] **M4** 接入 nano-vllm（CUDA Graph），同进程 A/B：bf16 1.02×，INT8 1.31×；INT8 容量 1.95×，端到端 1.51×
+- [ ] **M5** Nsight Compute Roofline 分析 + 技术博客
