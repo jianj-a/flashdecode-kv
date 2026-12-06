@@ -1,0 +1,154 @@
+== round 1 fa start 12:34:50
+{
+  "backend": "flash_attn",
+  "version": null,
+  "kv_cache_tokens": 37888,
+  "gpu": "NVIDIA GeForce RTX 4060 Laptop GPU",
+  "model": "Qwen3-0.6B",
+  "num_seqs": 256,
+  "max_input": 1024,
+  "max_output": 1024,
+  "cuda_graph": true,
+  "total_s": 177.53075782000002,
+  "output_tok_per_s": 754.6072671859447,
+  "decode_s": 156.38727597000104,
+  "decode_tokens": 133527,
+  "decode_steps": 4270,
+  "decode_tok_per_s": 853.8226602630625,
+  "prefill_s": 21.126713766999814,
+  "prefill_tok_per_s": 9879.387883127458
+}
+  >  What is the memory and bandwidth required for decoding? How does the memory and bandwidth relate to the decoding proces
+  > 要求：五言绝句，每句五个字，押韵，主题是显卡的性能和价格。要求：用词要符合现代科技，避免使用古文词汇。 用词要符合现代科技，避免使用古文词汇。 用词要符合现代科技，避免使用古
+  >      if len(arr) <= 1:         return arr     pivot = arr[0]     left = [x for x in arr if x < pivot]     right = [x for
+  >  Paris. The capital of France is also the capital of the French Republic. The capital of France is also the capital of t
+== round 1 fa exit 0 12:38:07
+== round 1 i8 start 12:39:07
+[flashdecode] int8 KV cache: 288 blocks x 256 = 73728 tokens
+{
+  "backend": "flashdecode_int8",
+  "version": 2,
+  "kv_cache_tokens": 73728,
+  "gpu": "NVIDIA GeForce RTX 4060 Laptop GPU",
+  "model": "Qwen3-0.6B",
+  "num_seqs": 256,
+  "max_input": 1024,
+  "max_output": 1024,
+  "cuda_graph": true,
+  "total_s": 103.32718447899998,
+  "output_tok_per_s": 1296.5223109048036,
+  "decode_s": 83.44001714699777,
+  "decode_tokens": 133551,
+  "decode_steps": 2510,
+  "decode_tok_per_s": 1600.5629500856983,
+  "prefill_s": 19.880597996999768,
+  "prefill_tok_per_s": 10208.193940173578
+}
+  >  What is the difference between memory and bandwidth in this context? What is the role of the memory and bandwidth in th
+  > 要求：五言绝句，每句五个字，押韵，主题是显卡的性能和价格。要求：用词要符合现代人，避免使用古文。 用词要符合现代人，避免使用古文。 用词要符合现代人，避免使用古文。
+  >      if len(arr) <= 1:         return arr     pivot = arr[len(arr)//2]     left = [x for x in arr if x < pivot]     righ
+  >  Paris. The capital of Italy is Rome. The capital of Spain is Madrid. The capital of China is Beijing. The capital of Ja
+== round 1 i8 exit 0 12:41:15
+== round 2 fa start 12:42:20
+{
+  "backend": "flash_attn",
+  "version": null,
+  "kv_cache_tokens": 37888,
+  "gpu": "NVIDIA GeForce RTX 4060 Laptop GPU",
+  "model": "Qwen3-0.6B",
+  "num_seqs": 256,
+  "max_input": 1024,
+  "max_output": 1024,
+  "cuda_graph": true,
+  "total_s": 125.28053994499999,
+  "output_tok_per_s": 1069.3280860603975,
+  "decode_s": 110.33304799999769,
+  "decode_tokens": 133527,
+  "decode_steps": 4270,
+  "decode_tok_per_s": 1210.2176312577062,
+  "prefill_s": 14.935181396000303,
+  "prefill_tok_per_s": 13974.989286430477
+}
+  >  What is the memory and bandwidth required for decoding a single sentence in a large language model? How does the memory
+  > 要求：五言绝句，每句五个字，押韵，主题是显卡的性能和价格。要求：用词要符合现代科技，避免使用古文词汇。 用词要符合现代科技，避免使用古文词汇。 用词要符合现代科技，避免使用古
+  >      if len(arr) <= 1:         return arr     pivot = arr[0]     left = [x for x in arr if x < pivot]     right = [x for
+  >  Paris. The capital of Italy is Rome. The capital of Spain is Madrid. The capital of China is Beijing. The capital of Ja
+== round 2 fa exit 0 12:44:48
+== round 2 i8 start 12:45:52
+[flashdecode] int8 KV cache: 288 blocks x 256 = 73728 tokens
+{
+  "backend": "flashdecode_int8",
+  "version": 2,
+  "kv_cache_tokens": 73728,
+  "gpu": "NVIDIA GeForce RTX 4060 Laptop GPU",
+  "model": "Qwen3-0.6B",
+  "num_seqs": 256,
+  "max_input": 1024,
+  "max_output": 1024,
+  "cuda_graph": true,
+  "total_s": 98.29637421899997,
+  "output_tok_per_s": 1362.878346881134,
+  "decode_s": 77.38366738399998,
+  "decode_tokens": 133551,
+  "decode_steps": 2510,
+  "decode_tok_per_s": 1725.829293373776,
+  "prefill_s": 20.901987751000092,
+  "prefill_tok_per_s": 9709.36364606231
+}
+  >  What is the difference between memory and bandwidth in this context? What is the role of the memory and bandwidth in th
+  > 要求：五言绝句，每句五个字，押韵，主题是显卡的性能和价格，用词要现代，不使用古文，不使用现代词汇，用词要现代，不使用现代词汇，用词要现代，不使用现代词汇，用词要现代，
+  >      if len(arr) <= 1:         return arr     pivot = arr[len(arr)//2]     left = [x for x in arr if x < pivot]     righ
+  >  Paris. The capital of Italy is Rome. The capital of Spain is Madrid. The capital of China is Beijing. The capital of Ja
+== round 2 i8 exit 0 12:47:53
+== round 3 fa start 12:48:58
+{
+  "backend": "flash_attn",
+  "version": null,
+  "kv_cache_tokens": 37888,
+  "gpu": "NVIDIA GeForce RTX 4060 Laptop GPU",
+  "model": "Qwen3-0.6B",
+  "num_seqs": 256,
+  "max_input": 1024,
+  "max_output": 1024,
+  "cuda_graph": true,
+  "total_s": 118.46480309999993,
+  "output_tok_per_s": 1130.850653479878,
+  "decode_s": 104.00789125500467,
+  "decode_tokens": 133527,
+  "decode_steps": 4270,
+  "decode_tok_per_s": 1283.8160488478795,
+  "prefill_s": 14.447694976001344,
+  "prefill_tok_per_s": 14446.525923110725
+}
+  >  What is the memory and bandwidth required for decoding? How does the memory and bandwidth relate to the decoding proces
+  > 要求：五言绝句，每句五个字，押韵，主题是显卡的性能和价格。要求：用词要符合现代科技，避免使用古文词汇。 用词要符合现代科技，避免使用古文词汇。 用词要符合现代科技，避免使用古
+  >      if len(arr) <= 1:         return arr     pivot = arr[0]     left = [x for x in arr if x < pivot]     right = [x for
+  >  Paris. The capital of Italy is Rome. The capital of Spain is Madrid. The capital of China is Beijing. The capital of Ja
+== round 3 fa exit 0 12:51:20
+== round 3 i8 start 12:52:25
+[flashdecode] int8 KV cache: 288 blocks x 256 = 73728 tokens
+{
+  "backend": "flashdecode_int8",
+  "version": 2,
+  "kv_cache_tokens": 73728,
+  "gpu": "NVIDIA GeForce RTX 4060 Laptop GPU",
+  "model": "Qwen3-0.6B",
+  "num_seqs": 256,
+  "max_input": 1024,
+  "max_output": 1024,
+  "cuda_graph": true,
+  "total_s": 109.21600386099999,
+  "output_tok_per_s": 1226.6151046004165,
+  "decode_s": 87.4385834189984,
+  "decode_tokens": 133551,
+  "decode_steps": 2510,
+  "decode_tok_per_s": 1527.3692090828454,
+  "prefill_s": 21.7712991840001,
+  "prefill_tok_per_s": 9321.676133555957
+}
+  >  What is the difference between memory and bandwidth in this context? What is the role of the memory and bandwidth in th
+  > 要求：五言绝句，每句五个字，押韵，主题是显卡的性能和价格。要求：用词要符合现代人的审美，避免使用生僻字，用词要现代，避免使用古文。  请提供一首符合要求的诗。 好的，用户让我
+  >      if len(arr) <= 1:         return arr     pivot = arr[len(arr)//2]     left = [x for x in arr if x < pivot]     righ
+  >  Paris. The capital of Italy is Rome. The capital of Spain is Madrid. The capital of China is Beijing. The capital of Ja
+== round 3 i8 exit 0 12:54:38
+ALLDONE
