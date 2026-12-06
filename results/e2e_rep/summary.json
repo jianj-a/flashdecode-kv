@@ -1,0 +1,21 @@
+{
+  "rounds": [
+    {
+      "round": 1,
+      "decode_ratio": 1.8745847639983757,
+      "output_ratio": 1.7181418299080922
+    },
+    {
+      "round": 2,
+      "decode_ratio": 1.4260487112390072,
+      "output_ratio": 1.27451842390321
+    },
+    {
+      "round": 3,
+      "decode_ratio": 1.1897103252865042,
+      "output_ratio": 1.0846835528863605
+    }
+  ],
+  "median_decode_ratio": 1.4260487112390072,
+  "median_output_ratio": 1.27451842390321
+}
