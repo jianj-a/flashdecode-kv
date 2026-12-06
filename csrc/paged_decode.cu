@@ -11,13 +11,15 @@
 //    so the inner loop uses exp2f.
 //  * Split-KV: when B*Hkv CTAs cannot fill the GPU, the sequence is cut into
 //    partitions; each writes (o, lse) and combine_splits_kernel merges them.
-//  * INT8 KV: cache_t = int8_t plus a per-(token, head) fp32 scale, dequantised
-//    in registers right after the load. Halves the DRAM bytes of the cache.
+//  * INT8 / FP8 KV: cache_t = int8_t or __nv_fp8_e4m3 plus a per-(token, head)
+//    fp32 scale, dequantised in registers right after the load. Halves the DRAM
+//    bytes of the cache. FP8 pairs are converted with the sm_89 e4m3x2 -> f16x2
+//    instruction.
 //
 // Layouts:
 //   q            [B, Hq, D]                 scalar_t (half / bf16)
-//   k/v_cache    [NB, Hkv, BS, D]           cache_t  (scalar_t or int8)
-//   k/v_scale    [NB, Hkv, BS]              float    (int8 only)
+//   k/v_cache    [NB, Hkv, BS, D]           cache_t  (scalar_t, int8 or fp8 e4m3)
+//   k/v_scale    [NB, Hkv, BS]              float    (int8 / fp8 only)
 //   block_tables [B, max_blocks_per_seq]    int32
 //   seq_lens     [B]                        int32
 //   part_o       [B, Hq, S, D] float,  part_lse [B, Hq, S] float (log2 domain)
@@ -26,6 +28,7 @@
 #include <c10/cuda/CUDAGuard.h>
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
+#include <cuda_fp8.h>
 #include <torch/extension.h>
 
 #include <cstdint>
@@ -67,6 +70,11 @@ template <typename T> __device__ __forceinline__ float to_float(T x);
 template <> __device__ __forceinline__ float to_float<__half>(__half x) { return __half2float(x); }
 template <> __device__ __forceinline__ float to_float<__nv_bfloat16>(__nv_bfloat16 x) { return __bfloat162float(x); }
 template <> __device__ __forceinline__ float to_float<int8_t>(int8_t x) { return static_cast<float>(x); }
+template <> __device__ __forceinline__ float to_float<__nv_fp8_e4m3>(__nv_fp8_e4m3 x) { return static_cast<float>(x); }
+
+// 1-byte caches that carry a per-(token, head) scale.
+template <typename T>
+constexpr bool kIsQuantCache = std::is_same<T, int8_t>::value || std::is_same<T, __nv_fp8_e4m3>::value;
 
 template <typename T> __device__ __forceinline__ T from_float(float x);
 template <> __device__ __forceinline__ __half from_float<__half>(float x) { return __float2half(x); }
@@ -79,10 +87,29 @@ struct alignas(sizeof(T) * N) Vec {
 };
 
 template <typename T, int N>
-__device__ __forceinline__ void load_as_float(const T* ptr, float (&dst)[N]) {
-  const Vec<T, N> x = *reinterpret_cast<const Vec<T, N>*>(ptr);
+__device__ __forceinline__ void vec_to_float(const Vec<T, N>& x, float* dst) {
 #pragma unroll
   for (int i = 0; i < N; ++i) dst[i] = to_float<T>(x.v[i]);
+}
+
+// FP8: convert two elements per instruction (cvt.rn.f16x2.e4m3x2 on sm_89).
+template <int N>
+__device__ __forceinline__ void vec_to_float(const Vec<__nv_fp8_e4m3, N>& x, float* dst) {
+  static_assert(N % 2 == 0, "fp8 vectors are converted in pairs");
+  const __nv_fp8x2_storage_t* pairs = reinterpret_cast<const __nv_fp8x2_storage_t*>(x.v);
+#pragma unroll
+  for (int i = 0; i < N / 2; ++i) {
+    const __half2 h = __half2(__nv_cvt_fp8x2_to_halfraw2(pairs[i], __NV_E4M3));
+    const float2 f = __half22float2(h);
+    dst[2 * i] = f.x;
+    dst[2 * i + 1] = f.y;
+  }
+}
+
+template <typename T, int N>
+__device__ __forceinline__ void load_as_float(const T* ptr, float (&dst)[N]) {
+  const Vec<T, N> x = *reinterpret_cast<const Vec<T, N>*>(ptr);
+  vec_to_float(x, dst);
 }
 
 __device__ __forceinline__ float warp_sum(float x) {
@@ -132,7 +159,7 @@ template <typename scalar_t, typename cache_t, int HEAD_DIM, int GROUP>
 __global__ void __launch_bounds__(kNumWarps * kWarpSize)
 paged_decode_split_kernel_v1(const DecodeParams p) {
   constexpr int EPL = HEAD_DIM / kWarpSize;  // elements per lane
-  constexpr bool kQuant = std::is_same<cache_t, int8_t>::value;
+  constexpr bool kQuant = kIsQuantCache<cache_t>;
 
   const int split = blockIdx.x;
   const int kvh = blockIdx.y;
@@ -240,8 +267,7 @@ struct LaneMap {
 template <typename T, int N>
 __device__ __forceinline__ void load_chunk(const T* ptr, float* dst) {
   const Vec<T, N> x = *reinterpret_cast<const Vec<T, N>*>(ptr);
-#pragma unroll
-  for (int i = 0; i < N; ++i) dst[i] = to_float<T>(x.v[i]);
+  vec_to_float(x, dst);
 }
 
 template <typename scalar_t, typename cache_t, int HEAD_DIM, int GROUP, int EPL>
@@ -251,7 +277,7 @@ paged_decode_split_kernel_v2(const DecodeParams p) {
   constexpr int TPW = kWarpSize / TPT;  // tokens per warp step
   constexpr int CHUNK = LaneMap<cache_t, EPL>::CHUNK;
   constexpr int NCHUNK = LaneMap<cache_t, EPL>::NCHUNK;
-  constexpr bool kQuant = std::is_same<cache_t, int8_t>::value;
+  constexpr bool kQuant = kIsQuantCache<cache_t>;
   static_assert(TPT >= 1 && TPT <= kWarpSize && (TPT & (TPT - 1)) == 0, "TPT must be a power of 2");
 
   const int split = blockIdx.x;
@@ -443,11 +469,15 @@ void dispatch_head_dim(const DecodeParams& p, int batch, int head_dim, int group
   }
 }
 
+enum class CacheKind { kNative, kInt8, kFp8 };
+
 template <typename scalar_t>
-void run(DecodeParams& p, bool int8_cache, int batch, int num_q_heads, int head_dim, int group, KernelCfg cfg,
+void run(DecodeParams& p, CacheKind kind, int batch, int num_q_heads, int head_dim, int group, KernelCfg cfg,
          cudaStream_t stream) {
-  if (int8_cache) {
+  if (kind == CacheKind::kInt8) {
     dispatch_head_dim<scalar_t, int8_t>(p, batch, head_dim, group, cfg, stream);
+  } else if (kind == CacheKind::kFp8) {
+    dispatch_head_dim<scalar_t, __nv_fp8_e4m3>(p, batch, head_dim, group, cfg, stream);
   } else {
     dispatch_head_dim<scalar_t, scalar_t>(p, batch, head_dim, group, cfg, stream);
   }
@@ -494,15 +524,18 @@ torch::Tensor paged_decode_attention(
   TORCH_CHECK(num_q_heads % num_kv_heads == 0, "Hq must be a multiple of Hkv");
   const int group = num_q_heads / num_kv_heads;
 
-  const bool int8_cache = k_cache.scalar_type() == torch::kChar;
+  const bool is_int8 = k_cache.scalar_type() == torch::kChar;
+  const bool is_fp8 = k_cache.scalar_type() == torch::kFloat8_e4m3fn;
+  const bool int8_cache = is_int8 || is_fp8;  // 1-byte cache with per-(token, head) scales
+  const CacheKind kind = is_int8 ? CacheKind::kInt8 : (is_fp8 ? CacheKind::kFp8 : CacheKind::kNative);
   if (int8_cache) {
-    TORCH_CHECK(k_scale.has_value() && v_scale.has_value(), "int8 cache needs k_scale and v_scale");
+    TORCH_CHECK(k_scale.has_value() && v_scale.has_value(), "int8/fp8 cache needs k_scale and v_scale");
     TORCH_CHECK(k_scale->dtype() == torch::kFloat32 && v_scale->dtype() == torch::kFloat32, "scales must be fp32");
     TORCH_CHECK(k_scale->dim() == 3 && k_scale->size(0) == k_cache.size(0) && k_scale->size(1) == num_kv_heads &&
                     k_scale->size(2) == block_size, "scale shape must be [NB,Hkv,BS]");
     TORCH_CHECK(k_scale->sizes() == v_scale->sizes() && k_scale->strides() == v_scale->strides(), "k/v scale mismatch");
   } else {
-    TORCH_CHECK(k_cache.scalar_type() == q.scalar_type(), "cache dtype must match q (or be int8)");
+    TORCH_CHECK(k_cache.scalar_type() == q.scalar_type(), "cache dtype must match q (or be int8 / fp8 e4m3)");
   }
 
   const at::cuda::CUDAGuard guard(q.device());
@@ -542,9 +575,9 @@ torch::Tensor paged_decode_attention(
 
   const KernelCfg cfg{static_cast<int>(version), static_cast<int>(elems_per_lane)};
   if (q.scalar_type() == torch::kHalf) {
-    run<__half>(p, int8_cache, batch, num_q_heads, head_dim, group, cfg, stream);
+    run<__half>(p, kind, batch, num_q_heads, head_dim, group, cfg, stream);
   } else if (q.scalar_type() == torch::kBFloat16) {
-    run<__nv_bfloat16>(p, int8_cache, batch, num_q_heads, head_dim, group, cfg, stream);
+    run<__nv_bfloat16>(p, kind, batch, num_q_heads, head_dim, group, cfg, stream);
   } else {
     TORCH_CHECK(false, "q must be fp16 or bf16");
   }

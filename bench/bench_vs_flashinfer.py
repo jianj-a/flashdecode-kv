@@ -38,6 +38,10 @@ for B in a.batch:
         k, v, bt, sl = make_paged_kv([L] * B, Hkv, D, BS, torch.float16, "cuda", extra_blocks=0)
         q = torch.randn(B, Hq, D, device="cuda", dtype=torch.float16)
         kq, vq, ks, vs = quantize_cache(k, v)
+        f8q, f8v, f8ks, f8vs = quantize_cache(k, v, "fp8")
+        # FlashInfer fp8: per-tensor scale; randn K/V fit e4m3 directly, so cast with scale 1
+        k8, v8 = k.to(torch.float8_e4m3fn), v.to(torch.float8_e4m3fn)
+        ones = torch.ones(k.shape[:-1], device="cuda")
         ours = lambda: paged_decode_attention(q, k, v, bt, sl, max_seq_len=L)
         arms = {
             "flashinfer": try_flashinfer(q, k, v, bt, [L] * B, BS),
@@ -45,7 +49,14 @@ for B in a.batch:
             "ours": ours,
             "ours_dup": ours,
             "ours_int8": lambda: paged_decode_attention(q, kq, vq, bt, sl, max_seq_len=L, k_scale=ks, v_scale=vs),
+            "ours_fp8": lambda: paged_decode_attention(q, f8q, f8v, bt, sl, max_seq_len=L, k_scale=f8ks, v_scale=f8vs),
+            "flashinfer_fp8": try_flashinfer(q, k8, v8, bt, [L] * B, BS),
         }
+        if arms["flashinfer_fp8"] is None:
+            del arms["flashinfer_fp8"]
+        else:  # same fp8 bytes, scale 1 for us -> outputs must agree
+            o8 = paged_decode_attention(q, k8, v8, bt, sl, max_seq_len=L, k_scale=ones, v_scale=ones).float()
+            assert (arms["flashinfer_fp8"]().float() - o8).abs().max().item() < 1e-2, "flashinfer_fp8"
         ref = ours().float()
         for n in ("flashinfer", "flashinfer_tc"):
             assert (arms[n]().float() - ref).abs().max().item() < 1e-2, n
@@ -65,14 +76,17 @@ for B in a.batch:
         fi = min(med["flashinfer"], med["flashinfer_tc"])
         kv_bytes = 2 * B * L * Hkv * D * 2
         noise = abs(med["ours"] / med["ours_dup"] - 1)
+        fi8 = med.get("flashinfer_fp8", float("nan"))
         print(f"B={B:<3} L={L:<6} FI {med['flashinfer']:8.1f} FI_tc {med['flashinfer_tc']:8.1f} | ours {med['ours']:8.1f} "
               f"(dup {med['ours_dup']:8.1f}, noise {noise * 100:4.1f}%) ours/bestFI {med['ours'] / fi:.3f} | "
-              f"int8 {med['ours_int8']:8.1f} bestFI/int8 {fi / med['ours_int8']:.2f}x | ours {kv_bytes / med['ours'] / 1e3:5.1f} GB/s")
+              f"int8 {med['ours_int8']:8.1f} fp8 {med['ours_fp8']:8.1f} FI_fp8 {fi8:8.1f} ours_fp8/FI_fp8 {med['ours_fp8'] / fi8:.3f} | "
+              f"bestFI/int8 {fi / med['ours_int8']:.2f}x bestFI/fp8 {fi / med['ours_fp8']:.2f}x")
         rows.append(dict(batch=B, ctx=L, flashinfer_us=med["flashinfer"], flashinfer_tc_us=med["flashinfer_tc"],
                          ours_us=med["ours"], ours_dup_us=med["ours_dup"], ours_int8_us=med["ours_int8"],
+                         ours_fp8_us=med["ours_fp8"], flashinfer_fp8_us=fi8,
                          ours_over_best_fi=med["ours"] / fi, best_fi_over_int8=fi / med["ours_int8"],
                          ours_gbps=kv_bytes / med["ours"] / 1e3))
-        del k, v, kq, vq
+        del k, v, kq, vq, f8q, f8v, k8, v8
         torch.cuda.empty_cache()
 if a.out:
     os.makedirs(os.path.dirname(a.out) or ".", exist_ok=True)

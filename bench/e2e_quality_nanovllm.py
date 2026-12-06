@@ -45,7 +45,8 @@ def main():
 
     import flashdecode.integrations.nanovllm as integ
 
-    integ.patch(max_model_len=args.max_model_len, kv_dtype="dual", k_smooth=args.k_smooth)
+    kv = "dual3" if "flashdecode_fp8" in args.arms else "dual"
+    integ.patch(max_model_len=args.max_model_len, kv_dtype=kv, k_smooth=args.k_smooth)
     from nanovllm import LLM, SamplingParams
     from transformers import AutoTokenizer
 

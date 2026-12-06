@@ -2,7 +2,7 @@
 
 import torch
 
-from .quant import quantize_kv_int8
+from .quant import quantize_kv
 
 
 def make_paged_kv(seq_lens, num_kv_heads, head_dim, block_size, dtype, device, extra_blocks=8, seed=0):
@@ -34,7 +34,7 @@ def make_paged_kv(seq_lens, num_kv_heads, head_dim, block_size, dtype, device, e
     )
 
 
-def quantize_cache(k_cache, v_cache):
-    kq, ks = quantize_kv_int8(k_cache)
-    vq, vs = quantize_kv_int8(v_cache)
+def quantize_cache(k_cache, v_cache, kind="int8"):
+    kq, ks = quantize_kv(k_cache, kind)
+    vq, vs = quantize_kv(v_cache, kind)
     return kq, vq, ks, vs

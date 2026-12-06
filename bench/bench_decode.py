@@ -66,6 +66,8 @@ def time_cuda(fn, warmup=10, iters=100):
 
 
 def try_flashinfer(q, k, v, bt, seq_lens, block_size, use_tensor_cores=False):
+    """FlashInfer paged decode on the same cache. k/v may be fp16/bf16 or float8_e4m3fn
+    (FlashInfer's fp8 KV uses one scale per tensor; we pass none, i.e. scale 1)."""
     try:
         import flashinfer
     except ImportError:
@@ -79,7 +81,7 @@ def try_flashinfer(q, k, v, bt, seq_lens, block_size, use_tensor_cores=False):
     ws = torch.empty(128 * 1024 * 1024, dtype=torch.uint8, device="cuda")
     try:
         w = flashinfer.BatchDecodeWithPagedKVCacheWrapper(ws, "HND", use_tensor_cores=use_tensor_cores)  # == our layout
-        w.plan(indptr, indices, last, Hq, Hkv, D, block_size, data_type=q.dtype)
+        w.plan(indptr, indices, last, Hq, Hkv, D, block_size, q_data_type=q.dtype, kv_data_type=k.dtype)
         return lambda: w.run(q, (k, v))
     except Exception as ex:  # API differs between versions
         print(f"  [flashinfer skipped: {ex}]")
@@ -110,7 +112,10 @@ def bench_one(B, L, Hq, Hkv, D, block_size, dtype, tune):
                                                   version=version, **kw)
         return lambda: paged_decode_attention(q, k, v, bt, sl, max_seq_len=L, version=version, **kw)
 
+    kf8, vf8, fs8, fv8 = quantize_cache(k, v, "fp8")
     cases = {
+        "v2_fp8": (lambda: paged_decode_attention(q, kf8, vf8, bt, sl, max_seq_len=L, k_scale=fs8, v_scale=fv8, **tune),
+                   kv_bytes_int8),
         "v1_fp16": (ours(1, False), kv_bytes),
         "v2_fp16": (ours(2, False, **tune), kv_bytes),
         "v1_int8": (ours(1, True), kv_bytes_int8),

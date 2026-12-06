@@ -16,6 +16,10 @@ Schemes (bits, scale granularity, which of K/V, K smoothing):
   int8_tensor          int8, one scale per (layer, chunk) tensor   (coarse, for contrast)
   int8_ksmooth         int8 per (token, head) after K channel smoothing (see below)
   int8_ksmooth_p2      same, factors rounded to powers of two (what nano-vllm folds in)
+  fp8_tok_head         float8 e4m3, one scale per (token, head) = amax/448 <- FlashDecode-KV fp8
+  fp8_k_only           diagnostic: fp8 on K only
+  fp8_noscale          float8 e4m3 direct cast, no scale (vLLM's default k/v_scale = 1.0), saturating
+  fp8_ksmooth_p2       fp8_tok_head after power-of-two K smoothing
   int4_tok_head        int4, one scale per (token, head)
   int4_g32             int4, one scale per 32 dims of a (token, head)
   int4_g32_ksmooth     int4_g32 after K channel smoothing
@@ -56,6 +60,10 @@ SCHEMES = {  # name: (bits, group, which, smooth)
     "int8_tensor": (8, "tensor", "kv", False),
     "int8_ksmooth": (8, "head", "kv", "exact"),
     "int8_ksmooth_p2": (8, "head", "kv", "p2"),
+    "fp8_tok_head": ("fp8", "head", "kv", False),
+    "fp8_k_only": ("fp8", "head", "k", False),
+    "fp8_noscale": ("fp8", "none", "kv", False),
+    "fp8_ksmooth_p2": ("fp8", "head", "kv", "p2"),
     "int4_tok_head": (4, "head", "kv", False),
     "int4_g32": (4, 32, "kv", False),
     "int4_g32_ksmooth": (4, 32, "kv", "exact"),
@@ -65,8 +73,13 @@ _SMOOTH = {}  # (variant, layer_idx) -> [D] factor (shared by heads, equal withi
 _CALIB = {}   # layer_idx -> [D/2] running max pair norm
 
 
-def fake_quant(x: torch.Tensor, bits: int, group) -> torch.Tensor:
-    """Symmetric quantize -> dequantize. x: [B, Hkv, T, D] float32."""
+def fake_quant(x: torch.Tensor, bits, group) -> torch.Tensor:
+    """Symmetric quantize -> dequantize. x: [B, Hkv, T, D] float32. bits: int or "fp8"."""
+    if bits == "fp8":
+        if group == "none":
+            return x.clamp(-448.0, 448.0).to(torch.float8_e4m3fn).float()
+        scale = x.abs().amax(dim=-1, keepdim=True).clamp_min(1e-8) / 448.0
+        return (x / scale).clamp_(-448.0, 448.0).to(torch.float8_e4m3fn).float() * scale
     qmax = 2 ** (bits - 1) - 1
     if group == "tensor":
         scale = x.abs().amax().clamp_min(1e-8) / qmax

@@ -68,7 +68,7 @@ def run(args):
     out_tokens = sum(sp.max_tokens for sp in sps)
 
     result = dict(
-        backend=args.backend + ("_int8" if args.backend == "flashdecode" and args.kv_dtype == "int8" else ""),
+        backend=args.backend + (f"_{args.kv_dtype}" if args.backend == "flashdecode" and args.kv_dtype != "auto" else ""),
         version=args.version if args.backend == "flashdecode" else None,
         kv_cache_tokens=llm.model_runner.config.num_kvcache_blocks * llm.model_runner.config.kvcache_block_size,
         gpu=torch.cuda.get_device_name(),
@@ -108,7 +108,7 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--backend", choices=["flash_attn", "flashdecode"])
     ap.add_argument("--version", type=int, default=2)
-    ap.add_argument("--kv-dtype", choices=["auto", "int8"], default="auto", help="flashdecode only")
+    ap.add_argument("--kv-dtype", choices=["auto", "int8", "fp8"], default="auto", help="flashdecode only")
     ap.add_argument("--model", default="~/huggingface/Qwen3-0.6B/")
     ap.add_argument("--num-seqs", type=int, default=256)
     ap.add_argument("--max-input", type=int, default=1024)

@@ -42,23 +42,25 @@ def test_matches_ref(dtype, head_dim, group, block_size, num_splits, impl):
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("num_splits", [1, 4])
 @pytest.mark.parametrize("impl", IMPLS)
-def test_int8_matches_ref(dtype, num_splits, impl):
+@pytest.mark.parametrize("kind", ["int8", "fp8"])
+@pytest.mark.parametrize("head_dim", [64, 128])
+def test_int8_matches_ref(dtype, num_splits, impl, kind, head_dim):
     torch.manual_seed(0)
-    Hkv, D, G = 4, 128, 4
+    Hkv, D, G = 4, head_dim, 4
     k, v, bt, sl = make_paged_kv(SEQ_LENS, Hkv, D, 16, dtype, "cuda")
-    kq, vq, ks, vs = quantize_cache(k, v)
+    kq, vq, ks, vs = quantize_cache(k, v, kind)
     q = torch.randn(len(SEQ_LENS), Hkv * G, D, device="cuda", dtype=dtype)
 
     out = _run(q, kq, vq, bt, sl, num_splits=num_splits, k_scale=ks, v_scale=vs, version=impl[0], elems_per_lane=impl[1])
-    # same int8 inputs -> must match tightly
+    # same quantized inputs -> must match tightly
     ref_q = paged_decode_ref(q, kq, vq, bt, sl, k_scale=ks, v_scale=vs)
     tol = 2e-2 if dtype == torch.bfloat16 else 2e-3
     torch.testing.assert_close(out, ref_q, atol=tol, rtol=tol)
     # vs full precision -> quantisation error only, reported for the README
     ref_fp = paged_decode_ref(q, k, v, bt, sl)
     err = (out.float() - ref_fp.float()).abs().max().item()
-    print(f"int8 KV max abs error vs fp ({dtype}): {err:.4e}")
-    assert err < 0.1
+    print(f"{kind} KV max abs error vs fp ({dtype}): {err:.4e}")
+    assert err < (0.1 if kind == "int8" else 0.25)
 
 
 @pytest.mark.parametrize("impl", IMPLS)
@@ -74,8 +76,8 @@ def test_empty_and_single_token(impl):
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("impl", IMPLS)
-@pytest.mark.parametrize("int8", [False, True])
-def test_nhd_layout_view(dtype, impl, int8):
+@pytest.mark.parametrize("quant", [None, "int8", "fp8"])
+def test_nhd_layout_view(dtype, impl, quant):
     """vLLM / nano-vllm store the cache as [NB, BS, Hkv, D]; we read it through a permuted view."""
     torch.manual_seed(0)
     Hkv, D, G, BS = 8, 128, 2, 256
@@ -87,8 +89,8 @@ def test_nhd_layout_view(dtype, impl, int8):
     assert not k_view.is_contiguous()
     q = torch.randn(len(SEQ_LENS), Hkv * G, D, device="cuda", dtype=dtype)
     kw = dict(version=impl[0], elems_per_lane=impl[1])
-    if int8:
-        kq, vq, ks, vs = quantize_cache(k_nhd, v_nhd)  # scales [NB, BS, Hkv]
+    if quant:
+        kq, vq, ks, vs = quantize_cache(k_nhd, v_nhd, quant)  # scales [NB, BS, Hkv]
         kq, vq = kq.permute(0, 2, 1, 3), vq.permute(0, 2, 1, 3)
         ks, vs = ks.permute(0, 2, 1), vs.permute(0, 2, 1)
         out = _run(q, kq, vq, bt, sl, k_scale=ks, v_scale=vs, **kw)
@@ -124,7 +126,8 @@ def test_error_vs_flash_attn_bf16():
     assert err_ours <= err_fa * 1.5 + 1e-3
 
 
-def test_nanovllm_int8_store_matches_torch_quant():
+@pytest.mark.parametrize("kind", ["int8", "fp8"])
+def test_nanovllm_int8_store_matches_torch_quant(kind):
     pytest.importorskip("triton")
     from flashdecode.integrations.nanovllm import quant_store_kvcache
 
@@ -132,7 +135,8 @@ def test_nanovllm_int8_store_matches_torch_quant():
     NB, BS, H, D, N = 4, 256, 8, 128, 37
     k = torch.randn(N, H, D, device="cuda", dtype=torch.bfloat16)
     v = torch.randn(N, H, D, device="cuda", dtype=torch.bfloat16)
-    kc = torch.zeros(NB, BS, H, D, device="cuda", dtype=torch.int8)
+    qdtype = torch.int8 if kind == "int8" else torch.float8_e4m3fn
+    kc = torch.zeros(NB, BS, H, D, device="cuda", dtype=qdtype)
     vc = torch.zeros_like(kc)
     ks = torch.zeros(NB, BS, H, device="cuda", dtype=torch.float32)
     vs = torch.zeros_like(ks)
@@ -140,17 +144,22 @@ def test_nanovllm_int8_store_matches_torch_quant():
     slots[5] = -1  # padded entry must be skipped
     quant_store_kvcache(k, v, kc, vc, ks, vs, slots)
 
-    from flashdecode import quantize_kv_int8
-    kq_ref, ks_ref = quantize_kv_int8(k)
+    from flashdecode import quantize_kv
+    kq_ref, ks_ref = quantize_kv(k, kind)
     valid = slots != -1
     s = slots[valid].long()
     got_q = kc.view(-1, H, D)[s]
     got_s = ks.view(-1, H)[s]
     torch.testing.assert_close(got_s, ks_ref[valid], rtol=1e-6, atol=0)
-    # rounding of exact .5 ties may differ by one step
-    assert (got_q.int() - kq_ref[valid].int()).abs().max() <= 1
+    if kind == "int8":
+        # rounding of exact .5 ties may differ by one step
+        assert (got_q.int() - kq_ref[valid].int()).abs().max() <= 1
+    else:
+        # IEEE division + single round-to-nearest-even on both sides -> identical values
+        # (bytes may differ only in the sign of zero)
+        assert torch.equal(got_q.float(), kq_ref[valid].float())
     # exactly the valid slots were written; the -1 entry wrote nothing
-    assert int((kc != 0).any(-1).sum()) == int(valid.sum()) * H
+    assert int((kc.float() != 0).any(-1).sum()) == int(valid.sum()) * H
 
 
 def test_nanovllm_int8_prefix_dequant_blocks():
@@ -165,9 +174,9 @@ def test_nanovllm_int8_prefix_dequant_blocks():
     v = torch.randn(NB, BS, H, D, device="cuda")
     kq, ks = quantize_kv_int8(k)
     vq, vs = quantize_kv_int8(v)
-    layer = SimpleNamespace(k_cache_i8=kq, v_cache_i8=vq, k_scale=ks, v_scale=vs)
+    layer = SimpleNamespace(q_cache={"int8": (kq, vq, ks, vs)})
     bt = torch.tensor([[7, 2, -1], [5, 7, 9]], dtype=torch.int32, device="cuda")
-    kk, vv, nbt = _dequant_blocks(layer, bt, torch.bfloat16)
+    kk, vv, nbt = _dequant_blocks(layer, bt, torch.bfloat16, "int8")
     assert kk.shape[0] == 4 and nbt[0, 2] == -1
     for b in range(2):
         for j in range(3):
@@ -176,7 +185,8 @@ def test_nanovllm_int8_prefix_dequant_blocks():
                 torch.testing.assert_close(kk[nbt[b, j]], exp)
 
 
-def test_eval_fake_quant_matches_kernel_int8():
+@pytest.mark.parametrize("kind", ["int8", "fp8"])
+def test_eval_fake_quant_matches_kernel_int8(kind):
     """The PPL harness's int8_tok_head fake-quant must model exactly what the kernel
     computes from a real int8 cache: same quantizer, same fp32 attention."""
     pytest.importorskip("transformers")
@@ -192,7 +202,7 @@ def test_eval_fake_quant_matches_kernel_int8():
     torch.manual_seed(0)
     Hkv, D, G, BS, L = 8, 128, 2, 16, 333
     k, v, bt, sl = make_paged_kv([L], Hkv, D, BS, torch.bfloat16, "cuda")
-    kq, vq, ks, vs = quantize_cache(k, v)
+    kq, vq, ks, vs = quantize_cache(k, v, kind)
     q = torch.randn(1, Hkv * G, D, device="cuda", dtype=torch.bfloat16)
     out = paged_decode_attention(q, kq, vq, bt, sl, max_seq_len=L, k_scale=ks, v_scale=vs)
 
@@ -200,7 +210,8 @@ def test_eval_fake_quant_matches_kernel_int8():
     blocks = bt[0, :nb].long()
     kd = k[blocks].permute(1, 0, 2, 3).reshape(Hkv, -1, D)[:, :L].float().unsqueeze(0)  # [1,Hkv,L,D]
     vd = v[blocks].permute(1, 0, 2, 3).reshape(Hkv, -1, D)[:, :L].float().unsqueeze(0)
-    kf, vf = ev.fake_quant(kd, 8, "head"), ev.fake_quant(vd, 8, "head")
+    bits = 8 if kind == "int8" else "fp8"
+    kf, vf = ev.fake_quant(kd, bits, "head"), ev.fake_quant(vd, bits, "head")
     ref = torch.nn.functional.scaled_dot_product_attention(
         q.float().unsqueeze(2), kf, vf, enable_gqa=True).squeeze(2)
     torch.testing.assert_close(out.float(), ref, atol=8e-3, rtol=8e-3)
@@ -245,3 +256,16 @@ def test_ksmooth_pow2_fold_is_exact():
     # scores are identical: each product q_i * k_i is scaled by s_i / s_i = 1 exactly
     torch.testing.assert_close(q1.float() * k1.float().repeat_interleave(2, 1),
                                q0.float() * k0.float().repeat_interleave(2, 1), rtol=0, atol=0)
+
+
+def test_fp8_quantizer_roundtrip():
+    """Every float8_e4m3fn value times its scale must round-trip; max element maps to 448."""
+    from flashdecode import dequantize_kv_fp8, quantize_kv_fp8
+
+    torch.manual_seed(0)
+    x = torch.randn(64, 8, 128, device="cuda") * torch.logspace(-3, 3, 128, device="cuda")
+    q, s = quantize_kv_fp8(x)
+    assert q.dtype == torch.float8_e4m3fn and s.shape == x.shape[:-1]
+    assert torch.equal(q.float().abs().amax(-1), torch.full_like(s, 448.0))
+    rel = ((dequantize_kv_fp8(q, s) - x).abs() / x.abs().amax(-1, keepdim=True)).max().item()
+    assert rel <= 2 ** -4 + 1e-6  # half an e4m3 step at the top binade

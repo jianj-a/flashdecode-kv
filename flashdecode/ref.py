@@ -2,8 +2,8 @@
 
 Layouts (same as the CUDA kernel):
     q            [B, Hq, D]
-    k/v_cache    [num_blocks, Hkv, block_size, D]   (fp16 / bf16 / fp32 / int8)
-    k/v_scale    [num_blocks, Hkv, block_size]      (float32, only for int8)
+    k/v_cache    [num_blocks, Hkv, block_size, D]   (fp16 / bf16 / fp32 / int8 / fp8 e4m3)
+    k/v_scale    [num_blocks, Hkv, block_size]      (float32, only for int8 / fp8)
     block_tables [B, max_blocks_per_seq]            (int32, physical block ids)
     seq_lens     [B]                                (int32)
 """

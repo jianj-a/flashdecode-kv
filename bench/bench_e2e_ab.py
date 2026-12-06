@@ -54,7 +54,7 @@ def main():
     args = ap.parse_args()
     arms = args.arms
 
-    kv = "dual" if "flashdecode_int8" in arms else "auto"
+    kv = "dual3" if "flashdecode_fp8" in arms else ("dual" if "flashdecode_int8" in arms else "auto")
     integ.patch(max_model_len=args.max_model_len, version=2, kv_dtype=kv, k_smooth=args.k_smooth)
     integ._STATE["active"] = arms[0]
     from nanovllm import LLM, SamplingParams

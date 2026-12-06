@@ -73,7 +73,7 @@ def paged_decode_attention(
     if elems_per_lane is None:
         # v2 register budget: q and acc take 2*GROUP*EPL floats per lane.
         group = Hq // Hkv
-        elems_per_lane = 16 if (k_cache.dtype == torch.int8 or group <= 2) else 8
+        elems_per_lane = 16 if (k_cache.dtype in (torch.int8, torch.float8_e4m3fn) or group <= 2) else 8
     return _C.paged_decode_attention(
         q, k_cache, v_cache, k_scale, v_scale, block_tables, seq_lens,
         float(sm_scale), int(partition_size), int(num_splits), int(version), int(elems_per_lane),
