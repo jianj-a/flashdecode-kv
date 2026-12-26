@@ -50,6 +50,8 @@ def main():
     ap.add_argument("--gpu-mem", type=float, default=0.80)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--k-smooth", default=None, help="fold K smoothing (calib .pt) into the weights")
+    ap.add_argument("--shuffle-arms", action="store_true", help="random arm order inside every cycle")
+    ap.add_argument("--dump", default=None, help="write per-cycle raw timings (json) for bench/ablation.py")
     ap.add_argument("--out", default=None)
     args = ap.parse_args()
     arms = args.arms
@@ -81,9 +83,11 @@ def main():
     cycles = []  # per rotation: {arm: (bs, dt)}
     cur = {}
     i = 0
+    order, order_rng = list(arms), random.Random(args.seed + 1)  # separate RNG: the workload stays the same
     while not llm.is_finished():
-        a = arms[i % len(arms)]
+        a = order[i % len(arms)]
         use(runner, a, sets)
+        ctx = sum(len(s) for s in llm.scheduler.running)  # KV tokens read by this decode step
         t = time.perf_counter()
         _, n = llm.step()  # step() ends with .tolist(), i.e. a device sync
         dt = time.perf_counter() - t
@@ -91,12 +95,15 @@ def main():
             stats[a]["time"] += dt
             stats[a]["tokens"] += -n
             stats[a]["steps"] += 1
-            if a == arms[0]:
+            if i % len(arms) == 0:
                 cur = {}
-            cur[a] = (-n, dt)
-            if a == arms[-1] and len(cur) == len(arms) and len({bs for bs, _ in cur.values()}) == 1:
-                cycles.append(cur)
+            cur[a] = (-n, dt, ctx)
             i += 1
+            if i % len(arms) == 0:
+                if len({c[0] for c in cur.values()}) == 1:
+                    cycles.append(cur)
+                if args.shuffle_arms:
+                    order_rng.shuffle(order)
 
     base = arms[0]
     res = dict(
@@ -113,6 +120,9 @@ def main():
             q = statistics.quantiles(r, n=10)
             res[f"{a}_vs_{base}_speedup"] = dict(median=statistics.median(r), p10=q[0], p90=q[-1])
     print(json.dumps(res, indent=2))
+    if args.dump:
+        os.makedirs(os.path.dirname(args.dump) or ".", exist_ok=True)
+        json.dump(dict(meta=res, seed=args.seed, cycles=cycles), open(args.dump, "w"))
     if args.out:
         os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
         json.dump(res, open(args.out, "w"), indent=2)

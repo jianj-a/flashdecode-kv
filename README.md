@@ -4,6 +4,56 @@
 
 > 状态：v1/v2 kernel、INT8 与 FP8（E4M3）KV Cache、373 项测试已完成；已接入 nano-vllm，在 Qwen3-0.6B 上做了端到端吞吐测试；在 Qwen3-0.6B/1.7B 上评估了 INT8 的质量，并把 K 通道平滑以零开销并入 nano-vllm 的权重（见“质量评估”）。
 
+| 指标（Qwen3-0.6B，RTX 4060 Laptop） | 结果 |
+|---|---|
+| 整模型 decode 单步加速（相对 flash-attn BF16） | **1.32×** = 算子 1.02× × INT8 KV 1.29× |
+| 相同显存可缓存的 token 数 | **1.95×** |
+| INT8 的 PPL 增幅，K 平滑前 → 后 | +1.79% → **+0.33%** |
+| INT8 的 top-1 不一致率，K 平滑前 → 后 | 9.1% → **3.5%** |
+| FP16 算子有效带宽（峰值 256 GB/s） | 最高 **220 GB/s（86%）**，延迟与 FlashInfer 持平 |
+
+![消融实验](docs/ablation.png)
+
+## 一键复现
+
+```bash
+git clone https://github.com/jianj-a/flashdecode-kv && cd flashdecode-kv && bash scripts/reproduce.sh
+```
+
+脚本依次完成：建虚拟环境、安装固定版本的 nano-vllm（`bb823b3`）、编译 CUDA 扩展、下载模型、跑测试、跑三组消融、重画本页的图。新结果写到 `results/repro/`，不覆盖仓库里的数据。加 `--with-ppl` 会再跑 WikiText-2 的 PPL 评估。下载慢时先执行 `export HF_ENDPOINT=https://hf-mirror.com PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple`。
+
+### 测试环境
+
+| 项目 | 版本 |
+|---|---|
+| GPU | RTX 4060 Laptop，8 GB，显存带宽峰值 256 GB/s |
+| 系统 | Windows 11 + WSL2 Ubuntu，驱动 566.26 |
+| CUDA / Python | 12.6 / 3.12 |
+| PyTorch / Triton | 2.9.1+cu126 / 3.5.1 |
+| flash-attn / FlashInfer | 2.8.3 / 0.7.6 |
+| 推理引擎 / 模型 | nano-vllm 0.2.0（`bb823b3`）/ Qwen3-0.6B、1.7B |
+
+## 架构
+
+```mermaid
+flowchart LR
+    Req[请求] --> Sch[nano-vllm 调度器<br/>连续批处理 + 块表]
+    Sch --> Pre[Prefill<br/>flash-attn]
+    Sch --> Dec[Decode<br/>CUDA Graph 回放]
+    Pre --> QS
+    Dec --> QS[写入时量化<br/>Triton]
+    QS --> KV[(分页 KV Cache<br/>INT8 / FP8 + scale)]
+    KV -->|按 stride 直接读，不拷贝| S1
+    subgraph Op[FlashDecode-KV 算子]
+        S1[Split kernel<br/>每段输出 o 与 lse] --> S2[Combine kernel<br/>按 lse 加权合并]
+    end
+    Dec --> S1
+    S2 --> Out[下一个 token]
+    Cal[离线校准<br/>K 通道平滑系数] -.并入 q_norm / k_norm 权重.-> Dec
+```
+
+图中加入的部分是写入时量化、量化 KV Cache、decode 算子和 K 平滑；调度器和 prefill 沿用 nano-vllm。
+
 ## 为什么做这个
 
 解码阶段每步只有 1 个 query token，Attention 的计算量很小，瓶颈是**从显存读 KV Cache**（memory-bound）。因此优化目标是：
@@ -28,13 +78,16 @@ bench/sweep_split.py / sweep_minpart.py  Split 数、EPL、最小分段的扫参
 bench/prof_decode.py    给 Nsight Compute 用的单配置运行脚本
 bench/ncu_ab.sh         锁频下的 A/B：10 次迭代中位数、全部 decode kernel 总时间
 bench/bench_e2e_ab.py   nano-vllm 同进程多后端 A/B（decode 步轮换）
+bench/ablation.py       由 A/B 原始数据拆解加速来源
+bench/plot_results.py   由 results/ 重画 README 的图
+scripts/reproduce.sh    一键复现
 bench/bench_e2e_nanovllm.py  nano-vllm 单后端端到端测试
 bench/eval_ppl.py       WikiText-2 PPL / KL 评估（多种 KV 量化方案 + K 通道平滑），并导出校准文件
 bench/e2e_quality_nanovllm.py  nano-vllm 内的端到端质量：贪心续写与 bf16 flash-attn 的一致性
 calib/                  Qwen3-0.6B/1.7B 的 K 平滑校准文件（WikiText-2 train）
 ```
 
-## 设计取舍（面试要能讲清楚的部分）
+## 设计取舍
 
 | 点 | 做法 | 原因 / 代价 |
 |---|---|---|
@@ -138,6 +191,8 @@ v1 的初版测量（`results/decode_fp16.csv`，Split 目标为 2×SM）显示�
 
 （B=32、ctx 16K 一行未列入：这个配置同时放了 fp16 与 INT8 两份 KV，超出 8 GB 显存，WDDM 把部分显存换到了系统内存，INT8 的数据无效。原始记录保留在 CSV 中。）
 
+![与 FlashInfer 对比](docs/kernel_vs_flashinfer.png)
+
 - **fp16 与 FlashInfer 持平**：15 个配置的比值在 0.96～1.08 之间。偏离 1 较多的几个配置，噪声对照本身也有 3～8% 的波动，所以没有可以确认的差距。
 - **INT8 比 FlashInfer fp16 快 1.2～2.0×**。这个倍数只说明"KV 字节数减半"带来的收益；与 FlashInfer 自己的 FP8 KV 的对比见“FP8 KV Cache”。
 - **Split 启发式修正**：B=1、ctx 512 时原来每段至少 256 token，只切 2 段，比 FlashInfer 慢 21%；把最小分段降到 128 后，比值变成 0.96。其他配置都在噪声范围内，没有变化。
@@ -192,6 +247,24 @@ WSL2 下需要先在 NVIDIA 控制面板中“允许所有用户访问 GPU 性�
 
 （`results/e2e_ab3.json`。两后端版本单独测得 1.021×，见 `results/e2e_ab.json`，结果一致。）
 
+### 消融：1.32× 来自哪里（`results/ablation/summary.json`）
+
+同一负载、同一进程跑三组，每组只比上一组多改一处。三组都同时写入 BF16 和 INT8 两份缓存，写入开销相同，差别只在 decode 的读取路径。用 3 个随机种子，每轮随机打乱三组的先后顺序，共 6691 组配对。
+
+| 组别 | 相对上一组改了什么 | 单步加速（相对上一组） | 累计 | 3 个种子的累计值 |
+|---|---|---|---|---|
+| flash-attn + BF16 | 基线 | — | 1.00× | — |
+| 自研算子 + BF16 | 只换算子 | **1.02×** | 1.02× | 1.02 / 1.01 / 1.03 |
+| 自研算子 + INT8 | 只换 KV 格式 | **1.29×** | **1.32×** | 1.32 / 1.31 / 1.32 |
+
+- **加速几乎全部来自 INT8**。BF16 下两个算子都受显存带宽限制，读的字节数一样，换算子只快约 2%。自研算子的作用是能直接读 INT8 分页缓存，flash-attn 没有这条路径。
+- **为什么字节数接近减半，却只快 1.29×**：每个 K 或 V 向量从 256 B 降到 132 B（含 4 B scale），少读 48%。典型的一步共 19,464 个 KV token，少读 1.08 GB；按 Nsight Compute 独立测到的有效读带宽约 245 GB/s 预测，应省 4.4 ms。实测单步中位数从 19.0 ms 降到 14.6 ms，也是省 4.4 ms。同样按这个带宽估算，BF16 单步读 KV 约需 9.1 ms，只占整步约一半（48%）；其余时间花在 MLP、投影、采样和调度上，INT8 不影响它们。
+- **这个占比是估算值**：另一种方法（单步时间对 KV 长度做线性拟合）得到 52%～55%，两者接近。
+- **K 平滑不影响速度**：种子 0 开启 K 平滑后重跑，INT8 仍为 1.31×（`results/ablation/seed0_ksmooth.json`）。
+- 这次运行时桌面程序也在占用 GPU，绝对吞吐（1025 → 1041 → 1337 tok/s）低于上表那次运行（1105 → 1128 → 1445 tok/s），但比值一致。
+
+复现：`python bench/bench_e2e_ab.py --seed 0 --shuffle-arms --dump raw.json && python bench/ablation.py raw.json`
+
 ### INT8 的容量收益（分进程，`results/e2e_int8_only.json` 与 `results/e2e_flash_attn_cap.json`）
 
 | | flash-attn + bf16 缓存 | FlashDecode-KV + INT8 缓存 |
@@ -217,7 +290,7 @@ INT8 各轮基本稳定（1527～1726），flash-attn 却在 854～1284 之间�
 ### 结论与局限
 
 - bf16 decode 与 flash-attn 基本持平，略快约 2%。这个负载下 attention 已经受显存带宽限制，两个 kernel 都接近上限，bf16 很难再有大幅提升。
-- 真正的收益来自 **INT8 KV Cache**：单步快 1.3×，容量翻倍，端到端快 1.5×。
+- 真正的收益来自 **INT8 KV Cache**：单步快 1.32×，容量 1.95×；跨进程端到端吞吐 3 轮中位数 1.27×（1.09～1.72×，受降频影响大）。
 - **还没做**：
   - 前缀缓存密集的负载。INT8 下命中前缀缓存时要先还原成 bf16，有额外开销。
   - 更大的模型。
@@ -254,6 +327,8 @@ Qwen3 RoPE 之后的 K 有少数幅度极大的通道。Qwen3-0.6B 第 0 层"每
 | INT4 每 32 维一组 | +779% | 2.49 | 35.3% | +233% | 1.73 | 47.8% |
 | INT4 每 32 维一组 + K 平滑 | +13.9% | 0.190 | 79.3% | +8.9% | 0.156 | 84.6% |
 
+![INT8 质量](docs/int8_quality.png)
+
 \* PPL 略低于基线不代表质量更好。以更敏感的 KL（0.0033）和 top-1（97.7%）为准，这一点 PPL 差异属于噪声。
 
 原始数据见 `results/ppl_qwen3_0.6b.json`、`results/ppl_qwen3_1.7b.json`，2 的幂一行见 `results/ppl_p2_qwen3_*.json`。
@@ -277,8 +352,8 @@ Qwen3 RoPE 之后的 K 有少数幅度极大的通道。Qwen3-0.6B 第 0 层"每
 
 ### 结论
 
-- 当前的 INT8 方案在 PPL 上只增加 0.2%～1.8%，但 KL 和 top-1 表明它确实改变了约 6%～9% 的 top-1 预测。小模型更敏感。
-- **K 通道平滑把 INT8 的 KL 降到约 1/11～1/7**，top-1 一致率达到 97%～98%，而且部署时不增加任何计算。已在 nano-vllm 中并入权重，bf16 输出按位不变，INT8 的贪心续写明显更接近 bf16。
+- 不加平滑的 INT8 在 PPL 上只增加 0.2%～1.8%，但 KL 和 top-1 表明它确实改变了约 6%～9% 的 top-1 预测。小模型更敏感。
+- **K 通道平滑把 0.6B 的 PPL 增幅从 1.79% 降到 0.33%，KL 降到约 1/9**（实际部署的 2 的幂版本；1.7B 的 KL 降到约 1/6），top-1 一致率达到 97%～98%，而且部署时不增加任何计算。已在 nano-vllm 中并入权重，bf16 输出按位不变，INT8 的贪心续写明显更接近 bf16。
 - INT4 即使加了分组和平滑，PPL 仍然增加 9%～14%，在这两个模型上还不可用。需要 KIVI 那样对 K 按通道、跨 token 分组量化，或者保留离群通道。
 
 ## FP8（E4M3）KV Cache

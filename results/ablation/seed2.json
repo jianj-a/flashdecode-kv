@@ -1,0 +1,28 @@
+{
+  "gpu": "NVIDIA GeForce RTX 4060 Laptop GPU",
+  "model": "Qwen3-0.6B",
+  "num_seqs": 256,
+  "max_input": 1024,
+  "max_output": 1024,
+  "arms": [
+    "flash_attn",
+    "flashdecode",
+    "flashdecode_int8"
+  ],
+  "kv_cache_tokens": 22528,
+  "paired_cycles": 2145,
+  "mean_decode_batch": 19.57062937062937,
+  "flash_attn_decode_tok_per_s": 1039.2771105920963,
+  "flashdecode_decode_tok_per_s": 1067.143117463032,
+  "flashdecode_vs_flash_attn_speedup": {
+    "median": 1.0261022995680293,
+    "p10": 0.9727022020737269,
+    "p90": 1.0853877861975083
+  },
+  "flashdecode_int8_decode_tok_per_s": 1366.1532511086755,
+  "flashdecode_int8_vs_flash_attn_speedup": {
+    "median": 1.319985601629084,
+    "p10": 1.1952866878653787,
+    "p90": 1.4033762982023057
+  }
+}
