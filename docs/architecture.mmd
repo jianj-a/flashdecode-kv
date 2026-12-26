@@ -1,0 +1,13 @@
+flowchart TB
+    Req[请求] --> Sch[nano-vllm 调度器<br/>连续批处理 + 块表]
+    Sch --> Pre[Prefill<br/>flash-attn]
+    Sch --> Dec[Decode<br/>CUDA Graph 回放]
+    Cal[离线校准<br/>K 通道平滑系数]:::own -. 并入 q_norm / k_norm 权重 .-> Dec
+    Pre -- 新 K、V --> QS[写入时量化<br/>Triton]:::own
+    Dec -- 新 K、V --> QS
+    QS --> KV[(分页 KV Cache<br/>INT8 / FP8 + scale)]:::own
+    KV -- 按 stride 直接读，不拷贝 --> S1
+    Dec -- Q --> S1
+    S1[FlashDecode-KV Split kernel<br/>分段计算，每段输出 o 与 lse]:::own --> S2[FlashDecode-KV Combine kernel<br/>按 lse 加权合并]:::own
+    S2 --> Out[注意力输出 → MLP → 下一个 token]
+    classDef own fill:#dbeafe,stroke:#257de0,color:#191919

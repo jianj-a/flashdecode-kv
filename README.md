@@ -35,24 +35,9 @@ git clone https://github.com/jianj-a/flashdecode-kv && cd flashdecode-kv && bash
 
 ## 架构
 
-```mermaid
-flowchart LR
-    Req[请求] --> Sch[nano-vllm 调度器<br/>连续批处理 + 块表]
-    Sch --> Pre[Prefill<br/>flash-attn]
-    Sch --> Dec[Decode<br/>CUDA Graph 回放]
-    Pre --> QS
-    Dec --> QS[写入时量化<br/>Triton]
-    QS --> KV[(分页 KV Cache<br/>INT8 / FP8 + scale)]
-    KV -->|按 stride 直接读，不拷贝| S1
-    subgraph Op[FlashDecode-KV 算子]
-        S1[Split kernel<br/>每段输出 o 与 lse] --> S2[Combine kernel<br/>按 lse 加权合并]
-    end
-    Dec --> S1
-    S2 --> Out[下一个 token]
-    Cal[离线校准<br/>K 通道平滑系数] -.并入 q_norm / k_norm 权重.-> Dec
-```
+<img src="docs/architecture.png" width="480" alt="架构图">
 
-图中加入的部分是写入时量化、量化 KV Cache、decode 算子和 K 平滑；调度器和 prefill 沿用 nano-vllm。
+蓝色是本项目加入的部分：写入时量化、量化 KV Cache、decode 算子和 K 平滑。灰色沿用 nano-vllm。
 
 ## 为什么做这个
 
