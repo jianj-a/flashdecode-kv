@@ -1,0 +1,33 @@
+[flashdecode] bf16+int8 KV cache: 85 blocks x 256 = 21760 tokens
+{
+  "layers": 36,
+  "kv_heads": 8,
+  "head_dim": 128,
+  "k_smooth": false,
+  "gpu": "NVIDIA GeForce RTX 4090",
+  "model": "Qwen3-8B",
+  "num_seqs": 4,
+  "max_input": 1024,
+  "max_output": 1024,
+  "arms": [
+    "flash_attn",
+    "flashdecode",
+    "flashdecode_int8"
+  ],
+  "kv_cache_tokens": 21760,
+  "paired_cycles": 225,
+  "mean_decode_batch": 3.3155555555555556,
+  "flash_attn_decode_tok_per_s": 177.42555670532542,
+  "flashdecode_decode_tok_per_s": 175.04361382897716,
+  "flashdecode_vs_flash_attn_speedup": {
+    "median": 0.9859810825943857,
+    "p10": 0.9775017186885776,
+    "p90": 0.992102062791895
+  },
+  "flashdecode_int8_decode_tok_per_s": 178.1468417259239,
+  "flashdecode_int8_vs_flash_attn_speedup": {
+    "median": 1.0020196485804902,
+    "p10": 0.9954362618155518,
+    "p90": 1.0083129720360091
+  }
+}

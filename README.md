@@ -2,9 +2,23 @@
 
 面向 LLM 解码阶段的 **Split-KV 分页 Attention CUDA 算子**，支持 GQA 与 **INT8 KV Cache**，已接入 nano-vllm，在真实 Qwen3 模型上做了端到端吞吐与质量验证。
 
-> 状态：v1/v2 kernel、INT8 与 FP8（E4M3）KV Cache、373 项测试已完成；已接入 nano-vllm，在 Qwen3-0.6B 上做了端到端吞吐测试；在 Qwen3-0.6B/1.7B 上评估了 INT8 的质量，并把 K 通道平滑以零开销并入 nano-vllm 的权重（见“质量评估”）。
+> 状态：v1/v2 kernel、INT8 与 FP8（E4M3）KV Cache、373 项测试已完成；已接入 nano-vllm，在 Qwen3-0.6B（RTX 4060 Laptop）和 Qwen3-4B/8B（RTX 4090）上做了端到端吞吐测试；用 PPL、KL、top-1 和 GSM8K 评估了 INT8 的质量，并把 K 通道平滑以零开销并入 nano-vllm 的权重（见“质量评估”）。
 
-| 指标（Qwen3-0.6B，RTX 4060 Laptop） | 结果 |
+**RTX 4090，KV 显存不足的高并发负载**（INT8 + K 平滑，相对 flash-attn BF16；3 次重复的中位数）
+
+| 指标 | Qwen3-4B | Qwen3-8B |
+|---|---|---|
+| 相同显存可缓存的 token 数 | **1.94×** | **1.94×** |
+| decode 吞吐 | 3179 → 5103 tok/s（**1.61×**） | 1205 → 1967 tok/s（**1.66×**） |
+| 端到端输出吞吐（含 prefill） | 1.38× | 1.49× |
+| 高负载下单步加速（同进程配对） | 1.14× | 1.04× |
+| GSM8K 准确率 | 92.34% → 91.43% | 93.10% → 92.65% |
+
+吞吐提升主要来自能同时运行更多请求，不是单步变快。显存够用、并发很小时几乎没有加速（1.00～1.01×）。GSM8K 的差异均不显著，见“更大的模型”。
+
+**RTX 4060 Laptop，Qwen3-0.6B**
+
+| 指标 | 结果 |
 |---|---|
 | 整模型 decode 单步加速（相对 flash-attn BF16） | **1.32×** = 算子 1.02× × INT8 KV 1.29× |
 | 相同显存可缓存的 token 数 | **1.95×** |
@@ -32,6 +46,8 @@ git clone https://github.com/jianj-a/flashdecode-kv && cd flashdecode-kv && bash
 | PyTorch / Triton | 2.9.1+cu126 / 3.5.1 |
 | flash-attn / FlashInfer | 2.8.3 / 0.7.6 |
 | 推理引擎 / 模型 | nano-vllm 0.2.0（`bb823b3`）/ Qwen3-0.6B、1.7B |
+
+以上是默认环境。Qwen3-4B/8B 的结果在租用的 RTX 4090（24 GB，驱动 580.196.07，Linux）上测得，PyTorch、Triton、flash-attn 版本相同。除“更大的模型”一节外，本页数据都来自 RTX 4060 Laptop。
 
 ## 架构
 
@@ -65,7 +81,11 @@ bench/ncu_ab.sh         锁频下的 A/B：10 次迭代中位数、全部 decode
 bench/bench_e2e_ab.py   nano-vllm 同进程多后端 A/B（decode 步轮换）
 bench/ablation.py       由 A/B 原始数据拆解加速来源
 bench/plot_results.py   由 results/ 重画 README 的图
-scripts/reproduce.sh    一键复现
+scripts/reproduce.sh    一键复现（8 GB 显存）
+scripts/run_24gb.sh     24 GB 显卡：4B 精度、消融、容量，8B 小并发
+scripts/run_24gb_more.sh  24 GB 显卡：8B 精度、高负载、容量，以及 GSM8K
+bench/eval_gsm8k.py     nano-vllm 内的 GSM8K 准确率，含配对检验
+bench/summarize_24gb.py 汇总 24 GB 显卡的结果
 bench/bench_e2e_nanovllm.py  nano-vllm 单后端端到端测试
 bench/eval_ppl.py       WikiText-2 PPL / KL 评估（多种 KV 量化方案 + K 通道平滑），并导出校准文件
 bench/e2e_quality_nanovllm.py  nano-vllm 内的端到端质量：贪心续写与 bf16 flash-attn 的一致性
@@ -81,7 +101,7 @@ calib/                  Qwen3-0.6B/1.7B 的 K 平滑校准文件（WikiText-2 tr
 | 线程映射 v2 | 每个 token 交给 TPT = D/EPL 个 lane 组成的子组，一个 warp 每步处理 32/TPT 个 token；每次读 16 B；结束时用蝶形 shuffle 合并各子组的 softmax 状态 | 归约只需 log2(TPT) 次 shuffle，且由多个 token 分摊；在途字节数更多。代价是寄存器占用更高（q 和 acc 共 2·GROUP·EPL 个 float），所以 GROUP>2 时 EPL 取 8 |
 | GQA | 一个 CTA 同时算共享该 KV head 的全部 GROUP 个 query head | K/V 只从显存读一次，读取量降为 1/GROUP |
 | Softmax | online softmax，q 预乘 `scale·log2(e)`，用 `exp2f` | 单趟扫描，不存中间分数 |
-| Split-KV | 每个 split 输出 `(o, lse)`，第二个 kernel 按 lse 加权合并；目标是让 CTA 数达到 SM 数的 8 倍，且每段不少于 256 个 token | 填满 SM，同时提高在途访存量；代价是一次额外 launch 和 partial 写回。目标值 8 是扫参得到的（见下文） |
+| Split-KV | 每个 split 输出 `(o, lse)`，第二个 kernel 按 lse 加权合并；目标是让 CTA 数达到 SM 数的 8 倍，且每段不少于 128 个 token | 填满 SM，同时提高在途访存量；代价是一次额外 launch 和 partial 写回。目标值 8 是扫参得到的（见下文） |
 | 不同步 | `max_seq_len` 由调用方传入，算子内部不做 `.item()` | 能被 CUDA Graph 捕获 |
 | INT8 KV | 对称量化，每 (token, head) 一个 fp32 scale，加载后在寄存器里反量化 | 显存读取约减半；精度损失用测试量化 |
 
@@ -278,7 +298,6 @@ INT8 各轮基本稳定（1527～1726），flash-attn 却在 854～1284 之间�
 - 真正的收益来自 **INT8 KV Cache**：单步快 1.32×，容量 1.95×；跨进程端到端吞吐 3 轮中位数 1.27×（1.09～1.72×，受降频影响大）。
 - **还没做**：
   - 前缀缓存密集的负载。INT8 下命中前缀缓存时要先还原成 bf16，有额外开销。
-  - 更大的模型。
 
 ## 质量评估：INT8 KV 对 PPL 的影响（WikiText-2 test，`bench/eval_ppl.py`）
 
@@ -296,6 +315,7 @@ Qwen3 RoPE 之后的 K 有少数幅度极大的通道。Qwen3-0.6B 第 0 层"每
 
 - **做法**：在 WikiText-2 **train** 的 16 段上校准，为每层每个通道算一个系数 s，取所有 token 和 head 上 RoPE 通道对范数 `sqrt(k_i² + k_{i+D/2}²)` 的最大值。缓存里存 `k/s`，查询用 `q·s`，点积 q·k 不变。
 - **为什么零开销**：s 在 RoPE 的同一对通道上相等、所有 head 共享，所以与 RoPE 可交换，可以直接并入 Qwen3 的 `k_norm` / `q_norm` 权重，kernel 不用改。
+- **相关工作**：同样的思路已有先例，不是本项目首创。[QServe](https://arxiv.org/abs/2405.04532) 的 SmoothAttention 就是按通道缩放 K、把系数转给不量化的 query，并让同一对 RoPE 通道共用系数；它又沿用了 [SmoothQuant](https://arxiv.org/abs/2211.10438) 的通道平滑思想。QServe 面向 4 bit KV。本项目针对 Qwen3 的不同点是：Qwen3 在投影和 RoPE 之间有 QK-Norm，系数并入 `q_norm`/`k_norm` 而不是投影权重；并且取 2 的幂，让 bf16 前向按位不变。
 - **实际部署时取 2 的幂**：系数取整到 2 的幂后，`q_norm.weight *= s`、`k_norm.weight /= s` 在 bf16 下是精确的，RMSNorm、RoPE 的每一步中间结果也都只差一个精确的 2 的幂倍，所以 **bf16 前向计算按位不变**，只有 INT8 的舍入发生变化。`test_ksmooth_pow2_fold_is_exact` 用 nano-vllm 自己的 RMSNorm 和 RoPE 验证了这一点；取 2 的幂带来的质量损失很小（见下表 "K 平滑（2 的幂）" 一行）。
 - **用法**：`python bench/eval_ppl.py --save-calib calib/qwen3_0.6B.pt` 导出校准文件，`patch(..., kv_dtype="int8", k_smooth="calib/qwen3_0.6B.pt")` 在加载权重后、CUDA Graph 捕获前完成并入。
 
@@ -340,6 +360,78 @@ Qwen3 RoPE 之后的 K 有少数幅度极大的通道。Qwen3-0.6B 第 0 层"每
 - 不加平滑的 INT8 在 PPL 上只增加 0.2%～1.8%，但 KL 和 top-1 表明它确实改变了约 6%～9% 的 top-1 预测。小模型更敏感。
 - **K 通道平滑把 0.6B 的 PPL 增幅从 1.79% 降到 0.33%，KL 降到约 1/9**（实际部署的 2 的幂版本；1.7B 的 KL 降到约 1/6），top-1 一致率达到 97%～98%，而且部署时不增加任何计算。已在 nano-vllm 中并入权重，bf16 输出按位不变，INT8 的贪心续写明显更接近 bf16。
 - INT4 即使加了分组和平滑，PPL 仍然增加 9%～14%，在这两个模型上还不可用。需要 KIVI 那样对 K 按通道、跨 token 分组量化，或者保留离群通道。
+
+## 更大的模型：Qwen3-4B / 8B（RTX 4090，24 GB）
+
+要回答的问题：模型变大后，单步时间更多花在读权重上，INT8 KV Cache 还有用吗？
+
+INT8 组都开启 K 平滑（2 的幂）。汇总见 `results/24gb/summary.md` 和 `results/24gb_8b/summary.md`，原始数据在同一目录。
+
+### 容量与吞吐（分进程，每组重复 3 次）
+
+负载：输入和输出长度都在 100～1024 token 之间随机，4B 共 512 条请求，8B 共 256 条，两者都超出 KV 容量。表中为中位数，倍数按每次重复分别计算后取中位数。
+
+| 指标 | 4B BF16 | 4B INT8 | 倍数 | 8B BF16 | 8B INT8 | 倍数 |
+|---|---:|---:|---:|---:|---:|---:|
+| KV 容量（token） | 86,016 | 166,912 | **1.94×** | 33,280 | 64,512 | **1.94×** |
+| 平均 decode batch | 72 | 121 | 1.68× | 29 | 49 | 1.76× |
+| decode 吞吐（tok/s） | 3,179 | 5,103 | **1.61×** | 1,205 | 1,967 | **1.66×** |
+| 端到端输出吞吐（tok/s） | 2,401 | 3,303 | **1.38×** | 1,003 | 1,466 | **1.49×** |
+| 抢占次数 | 369 | 337 | 0.91× | 196 | 177 | 0.89× |
+
+decode 吞吐倍数在各次重复之间很接近：4B 为 1.61～1.62×，8B 为 1.63～1.67×。
+
+### 单步速度（同进程配对，3 个随机种子）
+
+| 模型与负载 | 每步 KV token | BF16 单步 | 换算子 | 换 INT8 | 合计 |
+|---|---:|---:|---:|---:|---:|
+| 4B，8 条请求 | 4,774 | 11.4 ms | 0.99× | 1.02× | 1.01× |
+| 4B，256 条请求 | 48,910 | 19.5 ms | 0.96× | 1.19× | **1.14×** |
+| 8B，4 条请求 | 2,387 | 18.6 ms | 0.98× | 1.02× | 1.00× |
+| 8B，128 条请求 | 18,640 | 22.4 ms | 0.98× | 1.07× | **1.04×** |
+
+这组实验要同时放 BF16 和 INT8 两份缓存，能放的 token 比单独一份 BF16 还少，所以没有覆盖 INT8 容量翻倍后的大 batch。
+
+- **为什么 8B 单步只快 1.04×，decode 吞吐却有 1.66×**：读权重的时间每步基本固定，与 batch 大小无关。INT8 让平均 batch 从 29 增加到 49，这部分时间被更多请求分摊。
+- **没有收益的情况**：请求少、KV 显存够用时，合计只有 1.00～1.01×。
+- **BF16 算子在 4090 上比 flash-attn 慢 1～4%**，加速全部来自 INT8。扫描 Split 目标（8/16/32/64×SM，`results/24gb_split/`，4B 高负载，1 个种子）：16×SM 时 BF16 从 0.955× 升到 0.980×，但 INT8 合计从 1.145× 降到 1.139×；64×SM 时合计降到 1.09×。没有对 INT8 更好的设置，所以保留 8×SM。
+
+### 精度
+
+WikiText-2 test，共 298,862 token：
+
+| 模型 | 方案 | PPL | ΔPPL | KL | top-1 不一致率 |
+|---|---|---:|---:|---:|---:|
+| 4B | BF16 | 13.660 | — | — | — |
+| 4B | INT8 | 13.675 | +0.11% | 0.00452 | 2.45% |
+| 4B | INT8 + K 平滑 | 13.650 | −0.08% | 0.00237 | 1.95% |
+| 8B | BF16 | 9.724 | — | — | — |
+| 8B | INT8 | 9.701 | −0.23% | 0.00463 | 2.50% |
+| 8B | INT8 + K 平滑 | 9.712 | −0.12% | 0.00194 | 1.83% |
+
+PPL 略低不代表质量更好。大模型对 INT8 本来就不敏感，不加平滑的 KL 只有 0.6B 的约 1/9，所以 K 平滑的作用也比 0.6B 上小。
+
+GSM8K（`bench/eval_gsm8k.py`）：零样本，关闭 thinking，贪心解码，在 nano-vllm 中真实生成。“本项目 BF16”与基线精度相同，它和基线的差异就是浮点累加顺序带来的**噪声下限**。
+
+| 方案 | 4B，test 1319 题 | 8B，test 1319 题 | 4B，train 7473 题 |
+|---|---:|---:|---:|
+| flash-attn BF16（基线） | 92.34% | 93.10% | 93.86% |
+| 本项目 BF16（噪声对照） | 91.89%（p=0.41） | 93.03%（p=1.00） | 93.84%（p=1.00） |
+| INT8 | 92.34%（p=1.00） | 92.65%（p=0.36） | 93.92%（p=0.74） |
+| INT8 + K 平滑 | 91.43%（p=0.10） | 92.65%（p=0.33） | 93.96%（p=0.55） |
+
+（p 为相对基线的精确 McNemar 检验，按题配对。）
+
+- **没有测出显著掉分，但不等于证明无损**。把两个模型的 test 合并，INT8 + K 平滑低 0.68 个百分点，p=0.044，处在边缘。因此又在 4B 上用 train 的 7473 题复查，差异变为 +0.11，没有重现。8B 没有做同样的复查。
+- **train 只用来比较各方案的差异**：模型可能见过这些题，绝对分数偏高，不作为成绩。
+- **K 平滑改善了 KL 和 top-1，但没有带来可测的 GSM8K 提升**。
+
+### 复现
+
+```bash
+bash scripts/run_24gb.sh        # 4B 精度、消融、容量，8B 小并发
+bash scripts/run_24gb_more.sh   # 8B 精度、高负载、容量，GSM8K
+```
 
 ## FP8（E4M3）KV Cache
 
@@ -408,4 +500,5 @@ INT8 之后又加了 FP8 E4M3 格式的 KV Cache，量化粒度与 INT8 相同�
 - [x] **M3-v3** 在 nano-vllm 中把 K 平滑（2 的幂）并入 q_norm/k_norm 权重：bf16 输出按位不变，INT8 首个分歧位置均值提高 1.7～2.8 倍
 - [x] **M3-v4** FP8（E4M3）KV Cache：硬件 fp8x2 转换，速度与 INT8 相同，比 FlashInfer FP8（全局 scale）慢 0～16%；KL 为 INT8 的 1/5～1/3.5，无需校准；修复 Triton fp32→e4m3 的两次舍入
 - [x] **M4** 接入 nano-vllm（CUDA Graph），同进程 A/B：bf16 1.02×，INT8 1.31×；INT8 容量 1.95×，跨进程 decode 吞吐 3 轮中位数 1.43×（1.19～1.88×）
+- [x] **M4-v2** Qwen3-4B/8B（RTX 4090）：容量 1.94×，decode 吞吐 1.61×/1.66×；GSM8K 未测出显著差异
 - [ ] **M5** Nsight Compute Roofline 分析 + 技术博客

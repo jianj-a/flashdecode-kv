@@ -1,0 +1,2 @@
+torch 2.9.1+cu126 | cuda 12.6 | triton 3.5.1 | transformers 5.27.1 | flash-attn 2.8.3
+commit unknown

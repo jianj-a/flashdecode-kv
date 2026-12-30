@@ -1,0 +1,34 @@
+[flashdecode] folded K smoothing (results/24gb_8b/calib_Qwen3-8B.pt) into 36 layers
+[flashdecode] bf16+int8 KV cache: 85 blocks x 256 = 21760 tokens
+{
+  "layers": 36,
+  "kv_heads": 8,
+  "head_dim": 128,
+  "k_smooth": true,
+  "gpu": "NVIDIA GeForce RTX 4090",
+  "model": "Qwen3-8B",
+  "num_seqs": 128,
+  "max_input": 1024,
+  "max_output": 1024,
+  "arms": [
+    "flash_attn",
+    "flashdecode",
+    "flashdecode_int8"
+  ],
+  "kv_cache_tokens": 21760,
+  "paired_cycles": 1288,
+  "mean_decode_batch": 17.24611801242236,
+  "flash_attn_decode_tok_per_s": 798.206584243841,
+  "flashdecode_decode_tok_per_s": 778.7759768360256,
+  "flashdecode_vs_flash_attn_speedup": {
+    "median": 0.976290744405474,
+    "p10": 0.9622936694560279,
+    "p90": 0.9909288824405506
+  },
+  "flashdecode_int8_decode_tok_per_s": 825.7828689658164,
+  "flashdecode_int8_vs_flash_attn_speedup": {
+    "median": 1.036828431467129,
+    "p10": 1.0060999972094904,
+    "p90": 1.0499020720768688
+  }
+}

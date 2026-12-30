@@ -1,0 +1,28 @@
+{
+  "backend": "flash_attn",
+  "version": null,
+  "kv_cache_tokens": 33280,
+  "gpu": "NVIDIA GeForce RTX 4090",
+  "model": "Qwen3-8B",
+  "num_seqs": 256,
+  "max_input": 1024,
+  "max_output": 1024,
+  "cuda_graph": true,
+  "total_s": 158.3238798780003,
+  "output_tok_per_s": 986.7241765448147,
+  "decode_s": 134.00128832298833,
+  "decode_tokens": 155755,
+  "decode_steps": 5693,
+  "decode_tok_per_s": 1162.339571128435,
+  "mean_decode_batch": 27.359037414368522,
+  "max_decode_batch": 48,
+  "preemptions": 211,
+  "k_smooth": false,
+  "seed": 1,
+  "prefill_s": 24.291801509993093,
+  "prefill_tok_per_s": 9647.08195493841
+}
+  >  LLM decoding is memory-bandwidth bound because the process of generating text involves repeatedly accessing and updatin
+  > 要求押韵，每句五个字，共四句。 《咏显卡》 晶屏吞万象，光刃破苍穹。 炽焰燃星斗，神机动九重。  赏析：这首作品以“晶屏吞万象”开篇，描绘显卡屏幕如晶莹
+  >      if len(arr) <= 1:         return arr     pivot = arr[len(arr) // 2]     left = [x for x in arr if x < pivot]     mi
+  >  Paris. The capital of Italy is Rome. The capital of Spain is Madrid. The capital of Germany is Berlin. The capital of t

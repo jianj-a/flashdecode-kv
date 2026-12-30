@@ -16,8 +16,13 @@ import statistics as st
 import numpy as np
 
 FA, FD, I8 = "flash_attn", "flashdecode", "flashdecode_int8"
-LAYERS, HKV, D = 28, 8, 128  # Qwen3-0.6B
-BYTES = {FA: 2 * LAYERS * HKV * 2 * D, FD: 2 * LAYERS * HKV * 2 * D, I8: 2 * LAYERS * HKV * (D + 4)}  # per KV token
+
+
+def bytes_per_token(meta):
+    """KV bytes read per context token. Dumps made before the shape was recorded are Qwen3-0.6B."""
+    L, H, D = (meta.get(k, v) for k, v in (("layers", 28), ("kv_heads", 8), ("head_dim", 128)))
+    bf16 = 2 * L * H * 2 * D
+    return {FA: bf16, FD: bf16, I8: 2 * L * H * (D + 4)}
 
 
 def ratios(cycles, a, b):
@@ -58,6 +63,9 @@ def main():
 
     runs = {f: json.load(open(f)) for f in args.files}
     allc = [c for r in runs.values() for c in r["cycles"]]
+    shapes = [bytes_per_token(r["meta"]) for r in runs.values()]
+    assert all(s == shapes[0] for s in shapes), "do not pool runs of different models"
+    BYTES = shapes[0]
     res = dict(files=args.files, cycles=len(allc), pooled={}, per_run={})
     pairs = {"kernel (fa/fd)": (FA, FD), "kv format (fd/int8)": (FD, I8), "total (fa/int8)": (FA, I8)}
     for name, (a, b) in pairs.items():

@@ -1,0 +1,35 @@
+{
+  "model": "Qwen3-4B",
+  "dataset": "wikitext-2-raw-v1 test",
+  "seq_len": 2048,
+  "chunks": 146,
+  "tokens": 298862,
+  "alpha": 1.0,
+  "calib": "wikitext-2 train, 16 x 2048 tokens",
+  "results": [
+    {
+      "scheme": "none",
+      "ppl": 13.660365644861193,
+      "delta_ppl": 0.0,
+      "rel": 0.0,
+      "kl": 0.0,
+      "top1_agree": 100.0
+    },
+    {
+      "scheme": "int8_tok_head",
+      "ppl": 13.67517456317693,
+      "delta_ppl": 0.014808918315736719,
+      "rel": 0.10840792040809344,
+      "kl": 0.004516349256107672,
+      "top1_agree": 97.55037442030101
+    },
+    {
+      "scheme": "int8_ksmooth_p2",
+      "ppl": 13.650075267411552,
+      "delta_ppl": -0.010290377449640786,
+      "rel": -0.07533017575932499,
+      "kl": 0.0023695157500418598,
+      "top1_agree": 98.05428592460734
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+Loading weights:   0%|          | 0/398 [00:00<?, ?it/s]Loading weights:  27%|██▋       | 108/398 [00:00<00:00, 1063.53it/s]Loading weights:  54%|█████▍    | 215/398 [00:00<00:00, 791.25it/s] Loading weights:  75%|███████▌  | 299/398 [00:00<00:00, 687.91it/s]Loading weights: 100%|██████████| 398/398 [00:00<00:00, 825.07it/s]
+[transformers] Token indices sequence length is longer than the specified maximum sequence length for this model (299078 > 131072). Running this sequence through the model will result in indexing errors
+Qwen3-4B: 299078 tokens -> 146 chunks x 2048
+calibrated K smoothing on 16 train chunks (alpha=1.0); per-layer max/min factor: median 14.3, max 278.8
+  chunk 20/146 (22s) none=13.272  int8_tok_head=13.271  int8_ksmooth_p2=13.275
+  chunk 40/146 (45s) none=12.405  int8_tok_head=12.415  int8_ksmooth_p2=12.408
+  chunk 60/146 (67s) none=12.696  int8_tok_head=12.704  int8_ksmooth_p2=12.689
+  chunk 80/146 (90s) none=13.079  int8_tok_head=13.096  int8_ksmooth_p2=13.073
+  chunk 100/146 (112s) none=13.661  int8_tok_head=13.674  int8_ksmooth_p2=13.650
+  chunk 120/146 (135s) none=13.744  int8_tok_head=13.756  int8_ksmooth_p2=13.734
+  chunk 140/146 (158s) none=13.559  int8_tok_head=13.572  int8_ksmooth_p2=13.546
+  chunk 146/146 (164s) none=13.660  int8_tok_head=13.675  int8_ksmooth_p2=13.650
+
+scheme                PPL     dPPL    rel%   KL(nats)   top1%
+none              13.6604  +0.0000   +0.00    0.00000  100.00
+int8_tok_head     13.6752  +0.0148   +0.11    0.00452   97.55
+int8_ksmooth_p2   13.6501  -0.0103   -0.08    0.00237   98.05

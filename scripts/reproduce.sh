@@ -7,34 +7,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-NANOVLLM_COMMIT=bb823b3
 MODEL_DIR=${MODEL_DIR:-$HOME/huggingface/Qwen3-0.6B}
-NANOVLLM_DIR=${NANOVLLM_DIR:-$PWD/third_party/nano-vllm}
 DATA_DIR=${DATA_DIR:-$HOME/datasets/wikitext2}
-export CUDA_HOME=${CUDA_HOME:-/usr/local/cuda-12.6}
-export PATH=$CUDA_HOME/bin:$PATH
 OUT=results/repro
 mkdir -p "$OUT"
 
-step() { printf '\n== %s\n' "$*"; }
-
-step "Python environment"
-[ -d .venv ] || python3 -m venv .venv
-source .venv/bin/activate
-python -c 'import torch' 2>/dev/null || pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cu126
-python -c 'import pytest, numpy, ninja, setuptools, wheel, matplotlib, pandas, pyarrow' 2>/dev/null ||
-  pip install pytest numpy ninja setuptools wheel matplotlib pandas pyarrow psutil packaging
-python -c 'import flash_attn' 2>/dev/null || pip install flash-attn==2.8.3 --no-build-isolation
-
-step "nano-vllm @ $NANOVLLM_COMMIT"
-if ! python -c 'import nanovllm' 2>/dev/null; then
-  [ -d "$NANOVLLM_DIR" ] || git clone https://github.com/GeeeekExplorer/nano-vllm "$NANOVLLM_DIR"
-  git -C "$NANOVLLM_DIR" checkout -q "$NANOVLLM_COMMIT"
-  pip install -e "$NANOVLLM_DIR"
-fi
-
-step "Build the CUDA extension"
-pip install -e . --no-build-isolation  # always: a stale .so would silently test old kernels
+source scripts/setup_env.sh
 
 step "Model"
 [ -f "$MODEL_DIR/config.json" ] || hf download Qwen/Qwen3-0.6B --local-dir "$MODEL_DIR"

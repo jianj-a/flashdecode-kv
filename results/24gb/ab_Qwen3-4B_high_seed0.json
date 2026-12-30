@@ -1,0 +1,32 @@
+{
+  "layers": 36,
+  "kv_heads": 8,
+  "head_dim": 128,
+  "k_smooth": true,
+  "gpu": "NVIDIA GeForce RTX 4090",
+  "model": "Qwen3-4B",
+  "num_seqs": 256,
+  "max_input": 1024,
+  "max_output": 1024,
+  "arms": [
+    "flash_attn",
+    "flashdecode",
+    "flashdecode_int8"
+  ],
+  "kv_cache_tokens": 56576,
+  "paired_cycles": 818,
+  "mean_decode_batch": 41.779951100244496,
+  "flash_attn_decode_tok_per_s": 2455.775046753699,
+  "flashdecode_decode_tok_per_s": 2347.884172347096,
+  "flashdecode_vs_flash_attn_speedup": {
+    "median": 0.9557210430806036,
+    "p10": 0.9351303786778831,
+    "p90": 0.9978232559228077
+  },
+  "flashdecode_int8_decode_tok_per_s": 2778.7586678827006,
+  "flashdecode_int8_vs_flash_attn_speedup": {
+    "median": 1.1445768594174923,
+    "p10": 1.0073337844355734,
+    "p90": 1.1716177578276936
+  }
+}

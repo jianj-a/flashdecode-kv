@@ -1,0 +1,30 @@
+[flashdecode] folded K smoothing (results/24gb/calib_Qwen3-4B.pt) into 36 layers
+[flashdecode] int8 KV cache: 652 blocks x 256 = 166912 tokens
+{
+  "backend": "flashdecode_int8",
+  "version": 2,
+  "kv_cache_tokens": 166912,
+  "gpu": "NVIDIA GeForce RTX 4090",
+  "model": "Qwen3-4B",
+  "num_seqs": 512,
+  "max_input": 1024,
+  "max_output": 1024,
+  "cuda_graph": true,
+  "total_s": 84.63719191100063,
+  "output_tok_per_s": 3333.605400054964,
+  "decode_s": 54.80409114199938,
+  "decode_tokens": 281326,
+  "decode_steps": 2326,
+  "decode_tok_per_s": 5133.302900162584,
+  "mean_decode_batch": 120.94840928632846,
+  "max_decode_batch": 236,
+  "preemptions": 309,
+  "k_smooth": true,
+  "seed": 1,
+  "prefill_s": 29.820976780010824,
+  "prefill_tok_per_s": 14311.033577078058
+}
+  >  LLM decoding is memory-bandwidth bound because it involves a large number of operations that require frequent data move
+  > 要求押韵，每句七个字，四句，押平声韵。押的是“ang”韵。押韵位置在第二句和第四句。第一句和第三句不押韵。押韵的字是“光”、“长”、“香”、“霜”、“昂”、“
+  >      if len(arr) <= 1:         return arr     pivot = arr[0]     left = [x for x in arr[1:] if x < pivot]     right = [x
+  >  Paris. The capital of Germany is Berlin. The capital of Italy is Rome. The capital of Spain is Madrid. The capital of P

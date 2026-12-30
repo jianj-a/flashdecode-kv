@@ -50,6 +50,15 @@ def run(args):
 
     for p, sp in zip(prompts, sps):
         llm.add_request(p, sp)
+    preemptions, preempt = 0, llm.scheduler.preempt  # KV ran out: the request is evicted and prefilled again
+
+    def counted_preempt(seq):
+        nonlocal preemptions
+        preemptions += 1
+        preempt(seq)
+
+    llm.scheduler.preempt = counted_preempt
+    max_batch = 0
     prefill_t = decode_t = 0.0
     prefill_tok = decode_tok = decode_steps = 0
     t_all = time.perf_counter()
@@ -64,6 +73,7 @@ def run(args):
             decode_t += dt
             decode_tok += -num_tokens
             decode_steps += 1
+            max_batch = max(max_batch, -num_tokens)
     total_t = time.perf_counter() - t_all
     out_tokens = sum(sp.max_tokens for sp in sps)
 
@@ -79,6 +89,8 @@ def run(args):
         output_tok_per_s=out_tokens / total_t,
         decode_s=decode_t, decode_tokens=decode_tok, decode_steps=decode_steps,
         decode_tok_per_s=decode_tok / decode_t,
+        mean_decode_batch=decode_tok / decode_steps, max_decode_batch=max_batch, preemptions=preemptions,
+        k_smooth=bool(args.k_smooth), seed=args.seed,
         prefill_s=prefill_t, prefill_tok_per_s=prefill_tok / max(prefill_t, 1e-9),
         probe_token_ids=[o["token_ids"] for o in probe],
         probe_text=[o["text"][:200] for o in probe],

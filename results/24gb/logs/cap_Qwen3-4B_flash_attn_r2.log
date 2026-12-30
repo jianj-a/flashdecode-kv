@@ -1,0 +1,28 @@
+{
+  "backend": "flash_attn",
+  "version": null,
+  "kv_cache_tokens": 86016,
+  "gpu": "NVIDIA GeForce RTX 4090",
+  "model": "Qwen3-4B",
+  "num_seqs": 512,
+  "max_input": 1024,
+  "max_output": 1024,
+  "cuda_graph": true,
+  "total_s": 122.09324372100127,
+  "output_tok_per_s": 2371.597241381125,
+  "decode_s": 92.84764254303627,
+  "decode_tokens": 288675,
+  "decode_steps": 4127,
+  "decode_tok_per_s": 3109.1257903095902,
+  "mean_decode_batch": 69.9479040465229,
+  "max_decode_batch": 124,
+  "preemptions": 369,
+  "k_smooth": false,
+  "seed": 2,
+  "prefill_s": 29.216070023980137,
+  "prefill_tok_per_s": 15212.381392678926
+}
+  >  LLM decoding is memory-bandwidth bound because it involves a large number of operations that require frequent data move
+  > 要求押韵，每句七个字，四句，押平声韵。押的是“ang”韵。押韵位置在第二句和第四句。第一句和第三句不押韵。押韵的字是“光”、“长”、“香”、“霜”、“昂”、“
+  >      if len(arr) <= 1:         return arr     pivot = arr[0]     left = [x for x in arr[1:] if x < pivot]     right = [x
+  >  Paris. The capital of Germany is Berlin. The capital of Italy is Rome. The capital of Spain is Madrid. The capital of P

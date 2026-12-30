@@ -11,3 +11,5 @@ prof/
 *.ncu-rep
 third_party/
 results/repro/
+results/24gb_smoke/
+results/*.tar.gz

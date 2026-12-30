@@ -1,0 +1,35 @@
+[rank0]:W1230 15:09:24.191000 9975 torch/_dynamo/convert_frame.py:1358] [0/8] torch._dynamo hit config.recompile_limit (8)
+[rank0]:W1230 15:09:24.191000 9975 torch/_dynamo/convert_frame.py:1358] [0/8]    function: 'rms_forward' (/root/flashdecode-kv/third_party/nano-vllm/nanovllm/layers/layernorm.py:16)
+[rank0]:W1230 15:09:24.191000 9975 torch/_dynamo/convert_frame.py:1358] [0/8]    last reason: 0/7: tensor 'x' rank mismatch. expected 2, actual 3
+[rank0]:W1230 15:09:24.191000 9975 torch/_dynamo/convert_frame.py:1358] [0/8] To log all recompilation reasons, use TORCH_LOGS="recompiles".
+[rank0]:W1230 15:09:24.191000 9975 torch/_dynamo/convert_frame.py:1358] [0/8] To diagnose recompilation issues, see https://pytorch.org/docs/main/torch.compiler_troubleshooting.html
+[flashdecode] folded K smoothing (results/24gb/calib_Qwen3-4B.pt) into 36 layers
+[flashdecode] int8 KV cache: 652 blocks x 256 = 166912 tokens
+{
+  "backend": "flashdecode_int8",
+  "version": 2,
+  "kv_cache_tokens": 166912,
+  "gpu": "NVIDIA GeForce RTX 4090",
+  "model": "Qwen3-4B",
+  "num_seqs": 512,
+  "max_input": 1024,
+  "max_output": 1024,
+  "cuda_graph": true,
+  "total_s": 88.42068028299946,
+  "output_tok_per_s": 3302.6097409040876,
+  "decode_s": 57.05399609900451,
+  "decode_tokens": 291163,
+  "decode_steps": 2408,
+  "decode_tok_per_s": 5103.2884619466695,
+  "mean_decode_batch": 120.91486710963456,
+  "max_decode_batch": 245,
+  "preemptions": 344,
+  "k_smooth": true,
+  "seed": 3,
+  "prefill_s": 31.351158058010697,
+  "prefill_tok_per_s": 13798.97990369324
+}
+  >  LLM decoding is memory-bandwidth bound because it involves a large number of operations that require frequent data move
+  > 要求押韵，每句七个字，四句，押平声韵。押的是“ang”韵。押韵位置在第二句和第四句。第一句和第三句不押韵。押韵的字是“光”、“长”、“香”、“霜”、“昂”、“
+  >      if len(arr) <= 1:         return arr     pivot = arr[0]     left = [x for x in arr[1:] if x < pivot]     right = [x
+  >  Paris. The capital of Paris is...? The capital of Paris is not a city, as Paris is the capital of France. So, the answe

@@ -106,7 +106,10 @@ def main():
                     order_rng.shuffle(order)
 
     base = arms[0]
+    hf = runner.config.hf_config
     res = dict(
+        layers=hf.num_hidden_layers, kv_heads=hf.num_key_value_heads,
+        head_dim=getattr(hf, "head_dim", hf.hidden_size // hf.num_attention_heads), k_smooth=bool(args.k_smooth),
         gpu=torch.cuda.get_device_name(), model=os.path.basename(os.path.normpath(args.model)),
         num_seqs=args.num_seqs, max_input=args.max_input, max_output=args.max_output, arms=arms,
         kv_cache_tokens=runner.config.num_kvcache_blocks * runner.config.kvcache_block_size,

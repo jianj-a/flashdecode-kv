@@ -1,0 +1,33 @@
+[rank0]:W1230 15:41:47.528000 12659 torch/_dynamo/convert_frame.py:1358] [0/8] torch._dynamo hit config.recompile_limit (8)
+[rank0]:W1230 15:41:47.528000 12659 torch/_dynamo/convert_frame.py:1358] [0/8]    function: 'rms_forward' (/root/flashdecode-kv/third_party/nano-vllm/nanovllm/layers/layernorm.py:16)
+[rank0]:W1230 15:41:47.528000 12659 torch/_dynamo/convert_frame.py:1358] [0/8]    last reason: 0/7: tensor 'x' rank mismatch. expected 2, actual 3
+[rank0]:W1230 15:41:47.528000 12659 torch/_dynamo/convert_frame.py:1358] [0/8] To log all recompilation reasons, use TORCH_LOGS="recompiles".
+[rank0]:W1230 15:41:47.528000 12659 torch/_dynamo/convert_frame.py:1358] [0/8] To diagnose recompilation issues, see https://pytorch.org/docs/main/torch.compiler_troubleshooting.html
+{
+  "backend": "flash_attn",
+  "version": null,
+  "kv_cache_tokens": 33280,
+  "gpu": "NVIDIA GeForce RTX 4090",
+  "model": "Qwen3-8B",
+  "num_seqs": 256,
+  "max_input": 1024,
+  "max_output": 1024,
+  "cuda_graph": true,
+  "total_s": 140.0770167039991,
+  "output_tok_per_s": 1002.7340908952265,
+  "decode_s": 116.2046344309565,
+  "decode_tokens": 140008,
+  "decode_steps": 4897,
+  "decode_tok_per_s": 1204.8400710144342,
+  "mean_decode_batch": 28.59056565244027,
+  "max_decode_batch": 43,
+  "preemptions": 196,
+  "k_smooth": false,
+  "seed": 2,
+  "prefill_s": 23.842867317993296,
+  "prefill_tok_per_s": 9172.177032372374
+}
+  >  LLM decoding is memory-bandwidth bound because the process of generating text involves repeatedly accessing and updatin
+  > 要求押韵，每句五个字，共四句。 《咏显卡》 晶屏吞万象，光刃破苍穹。 炽焰燃星斗，神机动九重。  赏析：这首作品以“晶屏吞万象”开篇，描绘显卡屏幕如晶莹
+  >      if len(arr) <= 1:         return arr     pivot = arr[len(arr) // 2]     left = [x for x in arr if x < pivot]     mi
+  >  Paris. The capital of Italy is Rome. The capital of Spain is Madrid. The capital of Germany is Berlin. The capital of t

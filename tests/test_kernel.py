@@ -245,6 +245,8 @@ def test_ksmooth_pow2_fold_is_exact():
     ang = torch.rand(N, 1, D // 2, device="cuda") * 100
     cos, sin = ang.cos(), ang.sin()
 
+    # as in inference: with autograd on, torch.compile's first call can round one element differently
+    @torch.no_grad()
     def post_rope():
         return (apply_rotary_emb(q_norm(x_q.clone()), cos, sin), apply_rotary_emb(k_norm(x_k.clone()), cos, sin))
 

@@ -1,0 +1,30 @@
+[flashdecode] folded K smoothing (results/24gb_8b/calib_Qwen3-8B.pt) into 36 layers
+[flashdecode] int8 KV cache: 252 blocks x 256 = 64512 tokens
+{
+  "backend": "flashdecode_int8",
+  "version": 2,
+  "kv_cache_tokens": 64512,
+  "gpu": "NVIDIA GeForce RTX 4090",
+  "model": "Qwen3-8B",
+  "num_seqs": 256,
+  "max_input": 1024,
+  "max_output": 1024,
+  "cuda_graph": true,
+  "total_s": 106.57793078799841,
+  "output_tok_per_s": 1465.8006478916548,
+  "decode_s": 80.71866538301765,
+  "decode_tokens": 155789,
+  "decode_steps": 3242,
+  "decode_tok_per_s": 1930.024477743364,
+  "mean_decode_batch": 48.05336212214682,
+  "max_decode_batch": 93,
+  "preemptions": 177,
+  "k_smooth": true,
+  "seed": 1,
+  "prefill_s": 25.843954033993214,
+  "prefill_tok_per_s": 9004.736647259939
+}
+  >  LLM decoding is memory-bandwidth bound because the process of generating text involves repeatedly accessing and updatin
+  > 要求押韵，每句五个字，共四句。 《显卡吟》 硅晶凝电光，流光映雪霜。 神工雕玉魄，万象入华章。  赏析：这首作品以“显卡”为主题，通过“硅晶凝电光”描绘其
+  >      if len(arr) <= 1:         return arr     pivot = arr[len(arr) // 2]     left = [x for x in arr if x < pivot]     mi
+  >  Paris. The capital of Italy is Rome. The capital of Spain is Madrid. The capital of Germany is Berlin. The capital of t
